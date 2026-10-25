@@ -188,16 +188,22 @@ class AutoWorkoutTest {
         assertTrue(r.shouldEnd(r.lastActiveMs + 300_000))
     }
 
-    @Test fun walkingOrHighHrKeepsItAlive() {
+    @Test fun walkingKeepsItAliveHrAloneDoesNot() {
         val r = RestTracker(0L, THR)
         var steps = 0L
         // 50 steps/min walking, HR low: not rest (>= 40)
         for (s in 1..600) { if (s % 6 == 0) steps += 5; r.onTick(s * 1000L, 80, steps) }
         assertFalse(r.shouldEnd(600_000))
-        // standing still with HR 130 (>= threshold): not rest
+        // standing still with HR 130 (>= threshold, or a stale reading): rest - HR alone never keeps it going
         val q = RestTracker(0L, THR)
         for (s in 1..600) q.onTick(s * 1000L, 130, 0)
-        assertFalse(q.shouldEnd(600_000))
+        assertTrue(q.shouldEnd(600_000))
+        assertEquals(0L, q.lastActiveMs)
+        // pottering at 30 steps/min with HR 130: the HR counts while there is some movement
+        val p = RestTracker(0L, THR)
+        var ps = 0L
+        for (s in 1..600) { if (s % 2 == 0) ps += 1; p.onTick(s * 1000L, 130, ps) }
+        assertFalse(p.shouldEnd(600_000))
         // 30 steps/min (< 40) and a low HR: rest
         val z = RestTracker(0L, THR)
         var st = 0L

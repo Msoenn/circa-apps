@@ -39,7 +39,27 @@ framework's `config_dozeComponent` by the overlay. It redraws once a minute from
 suspend in between. Only the platform signature lets the app be the doze component. The time is near-white (#E8EAED,
 regular weight) on black, and the dream sets its doze brightness from Circa Settings › Display › Always-on brightness
 (`Settings.Secure circa_aod_brightness`: Low 0.0 / Normal 0.02, the default / High 0.043; the watch's own doze curve
-runs 0.0 to 0.0428). `MainActivity` is `showWhenLocked` but not `turnScreenOn`: WindowManager lets a turn-screen-on
+runs 0.0 to 0.0428).
+
+Each redraw raises the panel from `DOZE_SUSPEND` to `DOZE` for a short hold (`AmbientDozeStateMachine`). A partial
+wake lock (`circa:aod-redraw`, always acquired with a timeout) covers the hold, and the hold ends as soon as a frame
+drawn after the display reported `STATE_DOZE` has been committed (`registerFrameCommitCallback`), typically a few
+vsyncs. The caps are 1 s for a minute redraw and 4 s for the first frame after screen-off. Without the wake lock the
+CPU suspended as soon as the alarm broadcast was done; the cap's `Handler` delay then only ran out after a second of
+total awake time, and the panel sat in `DOZE` for minutes. Logcat (`AmbientDreamService`) records how each hold
+ended (`frame committed` or `cap`) and how long it took.
+
+The face is not shown while the watch is on the charger or has been off the wrist for 30 s, like stock Wear. The
+dream then asks for `Display.STATE_OFF` and cancels its minute alarm. The off-wrist grace is checked at the minute
+ticks, so the face goes off 30–90 s after the watch is taken off, and a short off-body flicker never turns it off.
+It comes back at once when the watch is unplugged or on the wrist again. No setting is written, so the user's
+always-on setting and Bedtime/theater's override of it still decide whether there is an AOD at all. Logcat has
+`AOD off: <reason>` and `AOD back on` lines. The off-body sensor is therefore registered whenever it exists, not
+only for "lock when taken off", and tilt-to-wake ignores raises off the wrist. On the emulator (no off-body sensor)
+`am broadcast -a org.circa.launcher.DEBUG_OFFBODY --ei value 0|1` feeds the same path, and `dumpsys battery set ac 1`
+/ `dumpsys battery unplug` the charger.
+
+`MainActivity` is `showWhenLocked` but not `turnScreenOn`: WindowManager lets a turn-screen-on
 activity launched while the screen was on wake it again at its next keyguard update, which bounced a sleep right
 after a HOME start.
 

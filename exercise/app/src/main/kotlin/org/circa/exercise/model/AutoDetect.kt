@@ -23,9 +23,23 @@ object AutoParams {
     /** The HR threshold is the lower bound of this zone. */
     const val THRESHOLD_ZONE = 2
 
-    /** Auto-end: HR under the threshold and the step rate under [REST_CADENCE_SPM] for this long. */
+    /**
+     * Auto-end: movement decides. At rest = the step rate under [REST_CADENCE_SPM], unless the HR is at or above the
+     * threshold while there is still some movement (at least [HR_MOVING_SPM]); this long at rest ends it. HR alone
+     * (standing, sitting, a stale reading) never keeps an auto workout going.
+     */
     const val REST_END_MS = 5 * 60_000L
     const val REST_CADENCE_SPM = 40.0
+    const val HR_MOVING_SPM = 20.0
+
+    /** An auto workout ends (saved) after this long whatever happens: nothing records a walk forever. */
+    const val MAX_AUTO_MS = 4 * 60 * 60_000L
+
+    /**
+     * A saved auto session (process not running) with no data for this long is over: it ends at its last data
+     * instead of being continued. Longer than any heartbeat delay, about the rest window plus margin.
+     */
+    const val STALE_MS = 10 * 60_000L
 
     /** The step rate for the rest check is measured over this trailing window (and needs at least [REST_MIN_WINDOW_MS]). */
     const val REST_WINDOW_MS = 60_000L
@@ -152,9 +166,13 @@ object AutoRules {
 }
 
 /**
- * Watches the live seconds of an auto workout for rest: HR under the threshold and the step rate (over a trailing
- * minute) under [AutoParams.REST_CADENCE_SPM]. [lastActiveMs] is the last moment either was exceeded; the workout ends
- * when [restedFor] reaches [AutoParams.REST_END_MS]. Pure; its two numbers survive a process restart via [Workout].
+ * Watches the live seconds of an auto workout for rest: the step rate (over a trailing minute) under
+ * [AutoParams.REST_CADENCE_SPM], and the HR only counts while there is some movement ([AutoParams.HR_MOVING_SPM]).
+ * [lastActiveMs] is the last active moment; the workout ends when [restedFor] reaches [AutoParams.REST_END_MS]. Pure;
+ * its two numbers survive a process restart via [Workout].
+ *
+ * Until 2026-10-25 an HR at or above the threshold alone counted as active (and so did a step window too short to
+ * measure, e.g. right after every restore): sitting with a raised or stale HR kept a walk recording.
  */
 class RestTracker(var lastActiveMs: Long, private val thresholdBpm: Int) {
     private val window = ArrayDeque<Pair<Long, Long>>()   // (time, workout steps)
@@ -164,9 +182,11 @@ class RestTracker(var lastActiveMs: Long, private val thresholdBpm: Int) {
         while (window.size > 1 && nowMs - window.first().first > AutoParams.REST_WINDOW_MS) window.removeFirst()
         val spanMs = nowMs - window.first().first
         val rate = if (spanMs >= AutoParams.REST_MIN_WINDOW_MS) (steps - window.first().second) * 60_000.0 / spanMs else null
-        // No step rate yet (window too short) counts as moving: a fresh recording never ends in its first seconds.
-        val moving = rate == null || rate >= AutoParams.REST_CADENCE_SPM
-        if (moving || (hr != null && hr >= thresholdBpm)) lastActiveMs = nowMs
+        // No step rate yet (window too short) counts as nothing: a fresh recording starts with lastActiveMs = now, so
+        // it cannot end in its first minutes anyway, and a restore does not restart the rest window.
+        val moving = rate != null && rate >= AutoParams.REST_CADENCE_SPM
+        val stirring = rate != null && rate >= AutoParams.HR_MOVING_SPM
+        if (moving || (stirring && hr != null && hr >= thresholdBpm)) lastActiveMs = nowMs
     }
 
     fun restedFor(nowMs: Long): Long = nowMs - lastActiveMs

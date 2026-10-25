@@ -13,7 +13,7 @@ class BedtimeData(context: Context) {
     fun read(): BedtimeState = BedtimeState(
         on = Settings.Global.getInt(cr, BedtimeKeys.STATE, 0) != 0,
         schedule = BedtimeSchedule.decode(Settings.Secure.getString(cr, BedtimeKeys.SCHEDULE)),
-        startWhenAsleep = Settings.Secure.getInt(cr, BedtimeKeys.ON_SLEEP, 0) != 0,
+        startWhenAsleep = Settings.Secure.getInt(cr, BedtimeKeys.ON_SLEEP, 1) != 0,
     )
 
     fun setOn(on: Boolean) {

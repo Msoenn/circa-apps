@@ -4,12 +4,16 @@ package org.circa.watchlink
  * One scheduled heart-rate acquisition: a sensor window that ends at the first usable reading, at a NO_CONTACT
  * timeout, or at a hard cap. Pure Kotlin, no Android imports, host-tested.
  *
- * WatchLink opens the HR sensor on every 5-minute grid point and holds the `"hr-window"` partial wakelock while it
- * waits for a reading. The window must end as early as the sensor allows: [Sensors] forwards every reading it
- * accepts to the bucket mean (spec §4.3: `hrm` = "mean bpm in the interval") and to the health provider, so a
- * second reading only costs battery. [WatchLinkService] therefore ends the window on the first usable reading;
- * [maxMs] bounds the case where the sensor has nothing to give, after which the interval is recorded as not
- * measured (`hrm` = 0) and the wakelock is released.
+ * WatchLink opens the HR sensor on every 5-minute grid point and waits for a reading: on the wake-up sensor variant
+ * the hub wakes the AP when one is ready; without it the `"hr-window"` partial wakelock is held (see [Sensors]).
+ * The window must end as early as the sensor allows: [Sensors] forwards every reading it accepts to the bucket mean
+ * (spec §4.3: `hrm` = "mean bpm in the interval") and to the health provider, so a second reading only costs
+ * battery. [WatchLinkService] therefore ends the window on the first usable reading; [maxMs] bounds the case where
+ * the sensor has nothing to give, after which the slot stores nothing (`hrm` = 0 unless another reading landed).
+ *
+ * A reading only counts when it was measured at or after [startMs] (the event's own timestamp, elapsedRealtime ms):
+ * the PPG needs about 6 s for a real reading, and anything older (the cached last value Android replays to a new
+ * listener, or a value measured before the window while the screen held the sensor) is not this slot's sample.
  *
  * Off the wrist the PPG reports `SENSOR_STATUS_NO_CONTACT` (accuracy -1, bpm 0) instead of a reading, and the real
  * watch logs exactly one such event per window. [onNoContact] starts a [NO_CONTACT_GRACE_MS] grace from the first
@@ -22,6 +26,7 @@ package org.circa.watchlink
  */
 class HrWindow(private val startMs: Long, private val maxMs: Long) {
     private var valid = 0
+    private var early = 0
     private var lastBpmValue = 0
     private var firstNoContactMs = -1L
 
@@ -30,8 +35,12 @@ class HrWindow(private val startMs: Long, private val maxMs: Long) {
     /** Hard cap of one window: the worst-case hold of the wakelock that backs it. */
     fun maxHoldMs(): Long = maxMs
 
-    /** Feed one sensor reading; returns true once the window may end (a usable reading arrived). */
-    fun onSample(bpm: Int, accuracy: Int): Boolean {
+    /** Feed one sensor reading measured at [eventMs]; returns true once the window may end (a usable reading arrived). */
+    fun onSample(bpm: Int, accuracy: Int, eventMs: Long): Boolean {
+        if (eventMs < startMs) {
+            early++
+            return readingReady()
+        }
         if (bpm > 0 && accuracy >= ACCURACY_MEDIUM) {
             valid++
             lastBpmValue = bpm
@@ -65,6 +74,9 @@ class HrWindow(private val startMs: Long, private val maxMs: Long) {
 
     /** True when the window must end regardless of what was measured. */
     fun capReached(atMs: Long): Boolean = atMs - startMs >= maxMs
+
+    /** Readings ignored because they were measured before the window opened (for the per-acquisition log). */
+    fun earlySamples(): Int = early
 
     /** Usable readings seen so far (for the per-acquisition log). */
     fun validSamples(): Int = valid

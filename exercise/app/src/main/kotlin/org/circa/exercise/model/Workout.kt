@@ -15,8 +15,10 @@ data class TickResult(val csvRow: String, val zone: Int, val zoneAnnounced: Bool
 
 /**
  * The recording state machine and all running totals of one workout. Pure Kotlin (only org.json for the snapshot), so
- * the service is a thin shell around it: sensors call [onHr], [onLocation], [onStepCounter]; a 1 s ticker calls
- * [tick], which integrates zone time, calories and the HR average and returns the CSV row for that second.
+ * the service is a thin shell around it: it buffers timestamped [Sample]s and calls [advance], which replays them
+ * through [onHr], [onLocation], [onStepCounter] and calls [tick] once per second of their time; [tick] integrates zone
+ * time, calories and the HR average and returns the CSV row for that second. Live (screen on) that runs every second;
+ * with the screen off the samples arrive in batches and [advance] catches up, with the same result.
  *
  * Times are wall-clock milliseconds, so a snapshot ([toJson]) restored after the process died (or after a reboot)
  * continues correctly: the active time is the closed segments plus the open one, and paused time never counts.
@@ -44,6 +46,14 @@ class Workout(
     val splitAt = mutableListOf<Long>()
     val route = mutableListOf<DoubleArray>()
     var steps = 0L; private set
+    /**
+     * The location provider records this workout. A GPS activity started by hand has it; an auto-detected one does
+     * not (battery: GNSS was most of an auto walk's cost) until the user turns it on ([enableGps]). Without it a GPS
+     * activity's distance comes from steps x [strideM].
+     */
+    var gps = type.gps; private set
+    /** Step length for distance from steps ([Geo.strideM]; the service sets it from the profile). */
+    var strideM = Geo.strideM(null, type)
 
     /** Auto-detected walk/run ([org.circa.exercise.model.AutoDetector]); false for every manual workout. */
     var auto = false; private set
@@ -71,7 +81,8 @@ class Workout(
     var lastFixAt: Long? = null; private set
     private var rowFix: Fix? = null
     private var rowSteps = 0L
-    private var lastTickAt = startMs
+    /** The last second replayed: the workout's data reaches this far (persisted with every flush). */
+    var lastTickAt = startMs; private set
     private var announcedZone = 0
     private var candidateZone = 0
     private var candidateSince = 0L
@@ -111,13 +122,40 @@ class Workout(
     /** Marks this recording as auto-detected at [now] with the HR threshold [thresholdBpm]; it starts undecided. */
     fun markAuto(now: Long, thresholdBpm: Int) {
         auto = true; autoPending = true; autoDetectedAt = now; autoThr = thresholdBpm
+        gps = false
         rest = RestTracker(now, thresholdBpm)
     }
 
     fun keepAuto() { autoPending = false }
 
+    /** GPS for the rest of a GPS activity recorded without it; the distance so far (from steps) stays. */
+    fun enableGps() {
+        if (!type.gps || gps) return
+        gps = true; anchor = null; jumpFix = null
+    }
+
+    /** Distance comes from steps: a GPS activity recorded without GPS. */
+    private val stepDistance: Boolean get() = type.gps && !gps
+
+    private fun addDistance(d: Double, now: Long) {
+        distanceM += d
+        val active = activeMs(now)
+        while (distanceM >= (splitAt.size + 1) * 1000.0) splitAt += active
+    }
+
     /** The auto workout has been at rest for [AutoParams.REST_END_MS] (never while paused). */
     fun autoRestExceeded(now: Long): Boolean = auto && phase == Phase.RECORDING && rest?.shouldEnd(now) == true
+
+    /** The auto workout reached [AutoParams.MAX_AUTO_MS] since its (backdated) start. */
+    fun autoCapReached(now: Long): Boolean = auto && now - startMs >= AutoParams.MAX_AUTO_MS
+
+    /**
+     * A session loaded from disk that must not be continued: the watch rebooted since its last data ([bootWallMs] =
+     * wall-clock time of this boot; nothing restarts a recording after a power-off), or an auto one has had no data
+     * for [AutoParams.STALE_MS]. It is ended at [lastTickAt], its last data, never at "now".
+     */
+    fun isStale(now: Long, bootWallMs: Long): Boolean =
+        isActive && (lastTickAt < bootWallMs || (auto && now - lastTickAt > AutoParams.STALE_MS))
 
     /** The last moment of activity of an auto workout (for the 10-minute rule). */
     fun autoLastActive(): Long = rest?.lastActiveMs ?: startMs
@@ -139,6 +177,7 @@ class Workout(
             hrSum += Math.round(iv.bpm * sec); hrSamples += Math.round(sec); hrMax = max(hrMax, iv.bpm)
             kcal += Calories.keytelPerMinute(iv.bpm, weightKg, age, sex) * sec / 60.0
             steps += iv.steps
+            if (stepDistance) addDistance(iv.steps * strideM, iv.endMs)
             // the last sample is at (about) now, whose second the live tick writes: it goes on the second before
             hrAt[min(iv.endMs / 1000, now / 1000 - 1)] = iv.bpm
             val first = iv.startMs / 1000; val last = iv.endMs / 1000 - 1
@@ -174,6 +213,7 @@ class Workout(
      * the fix was accepted (it then counts as "GPS has a fix").
      */
     fun onLocation(lat: Double, lon: Double, alt: Double?, accuracy: Float?, now: Long): Boolean {
+        if (!gps) return false
         if (accuracy != null && accuracy > MAX_ACCURACY_M) return false
         if (lat.isNaN() || lon.isNaN() || (lat == 0.0 && lon == 0.0)) return false
         if (firstFixAt == null) firstFixAt = now
@@ -205,11 +245,9 @@ class Workout(
         }
         jumpFix = null
         rowFix = fix
-        distanceM += d
         anchor = fix
         addRoute(fix)
-        val active = activeMs(now)
-        while (distanceM >= (splitAt.size + 1) * 1000.0) splitAt += active
+        addDistance(d, now)
         return true
     }
 
@@ -220,13 +258,47 @@ class Workout(
         if (last == null || Geo.haversine(last[0], last[1], f.lat, f.lon) >= ROUTE_STEP_M) route += doubleArrayOf(f.lat, f.lon)
     }
 
-    /** TYPE_STEP_COUNTER value (cumulative since boot). The first value is only the baseline. */
-    fun onStepCounter(value: Long) {
+    /** TYPE_STEP_COUNTER value (cumulative since boot) taken at [now]. The first value is only the baseline. */
+    fun onStepCounter(value: Long, now: Long = lastTickAt) {
         val last = lastStepCounter
         lastStepCounter = value
         if (last == null || value < last || phase != Phase.RECORDING) return
         steps += value - last
         rowSteps += value - last
+        if (stepDistance) addDistance((value - last) * strideM, now)
+    }
+
+    /**
+     * Replay [samples] (any order; the ones applied are removed, the ones newer than the last tick stay for the next
+     * call) and tick once per second from the last tick up to [now]: each tick sees exactly the samples taken at or
+     * before it. A sample older than the last tick (it arrived late) is applied before the first new tick. A gap
+     * longer than [Batching.MAX_CATCHUP_MS] (the process was dead) is not replayed: one tick at [now], as before.
+     */
+    fun advance(samples: MutableList<Sample>, now: Long, fallbackHr: Int? = null): List<TickResult> {
+        samples.sortBy { it.timeMs }
+        val out = ArrayList<TickResult>()
+        var i = 0
+        if (now - lastTickAt > Batching.MAX_CATCHUP_MS) {
+            while (i < samples.size && samples[i].timeMs <= now) apply(samples[i++])
+            tick(now, fallbackHr)?.let { out += it }
+        } else {
+            var t = lastTickAt + 1000
+            while (t <= now) {
+                while (i < samples.size && samples[i].timeMs <= t) apply(samples[i++])
+                tick(t, fallbackHr)?.let { out += it }
+                t += 1000
+            }
+        }
+        if (i > 0) samples.subList(0, i).clear()
+        return out
+    }
+
+    private fun apply(s: Sample) {
+        when (s) {
+            is Sample.Hr -> onHr(s.bpm, s.timeMs)
+            is Sample.Steps -> onStepCounter(s.counter, s.timeMs)
+            is Sample.Loc -> onLocation(s.lat, s.lon, s.alt, s.accuracy, s.timeMs)
+        }
     }
 
     /**
@@ -300,6 +372,7 @@ class Workout(
         put("splitAt", JSONArray(splitAt))
         put("route", JSONArray().also { a -> route.forEach { p -> a.put(JSONArray().put(p[0]).put(p[1])) } })
         put("steps", steps)
+        put("gps", gps); put("stride", strideM)
         lastStepCounter?.let { put("lastStepCounter", it) }
         firstFixAt?.let { put("firstFixAt", it) }
         put("lastTickAt", lastTickAt)
@@ -338,6 +411,8 @@ class Workout(
             o.getJSONArray("splitAt").let { a -> for (i in 0 until a.length()) w.splitAt += a.getLong(i) }
             o.getJSONArray("route").let { a -> for (i in 0 until a.length()) a.getJSONArray(i).let { p -> w.route += doubleArrayOf(p.getDouble(0), p.getDouble(1)) } }
             w.steps = o.getLong("steps")
+            w.gps = o.optBoolean("gps", w.type.gps)
+            w.strideM = o.optDouble("stride", w.strideM)
             // The step counter restarts at boot; keep the baseline only as a hint (a lower value re-baselines).
             w.lastStepCounter = if (o.has("lastStepCounter")) o.getLong("lastStepCounter") else null
             w.firstFixAt = if (o.has("firstFixAt")) o.getLong("firstFixAt") else null

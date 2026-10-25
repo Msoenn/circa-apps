@@ -102,10 +102,12 @@ class WatchLinkService : Service(), BleServer.Listener {
     private var bucketPi: PendingIntent? = null
     private var nextHrSampleAt = 0L
     private var hrSamplePi: PendingIntent? = null
+    private var hrCapPi: PendingIntent? = null
 
     // ---- wakelock holders (see the "wakelock: token bookkeeping" section) ----
     private var wakeTokenSeq = 0
     private var wakeHrToken = 0
+    private var wakeHrGraceToken = 0
     private var wakeRtToken = 0
     private var wakeFindToken = 0
     private val wakeHolds = LinkedHashMap<Int, WakeHold>()
@@ -315,13 +317,14 @@ class WatchLinkService : Service(), BleServer.Listener {
         sensors = Sensors(
             getSystemService(SensorManager::class.java),
             h,
-            { bpm, acc ->
+            { bpm, acc, eventMs ->
                 // The bucket mean (§4.3) is accumulated here as readings arrive, so the value is already in the
                 // open bucket when it closes even if the window ends early; GB gets the mean of what was measured.
+                // Sensors has already dropped the replayed cached event: only fresh readings get here.
                 log.addHr(bpm)
                 HealthStore.onHr(log.now(), bpm)
                 val w = hrWindow
-                if (w != null && w.onSample(bpm, acc)) endHrWindow("reading")
+                if (w != null && w.onSample(bpm, acc, eventMs)) endHrWindow("reading")
             },
             { total ->
                 HealthStore.onSteps(log.now(), total, tzOffsetMs())
@@ -334,9 +337,16 @@ class WatchLinkService : Service(), BleServer.Listener {
                 if (w != null) {
                     val first = !w.noContactSeen()
                     if (w.onNoContact(atMs)) endHrWindow("no-contact")
-                    else if (first) h.postDelayed(hrWindowNoContact, w.noContactDeadlineMs() - atMs)
+                    else if (first) {
+                        val left = w.noContactDeadlineMs() - atMs
+                        h.postDelayed(hrWindowNoContact, left)
+                        // On the wake-up variant nothing holds the CPU; keep it up for the grace (<= 3 s) only, so
+                        // the backstop above runs instead of the PPG staying on until the cap alarm.
+                        if (wakeHrToken == 0 && wakeHrGraceToken == 0) wakeHrGraceToken = wakeAcquire("hr-grace", left)
+                    }
                 }
             },
+            setOf(REASON_HR_WINDOW),
         )
         sensors.startSteps()
         sleep = SleepTracking(this, getSystemService(SensorManager::class.java), h, log, ::wakeAcquire, ::wakeRelease) {
@@ -418,6 +428,8 @@ class WatchLinkService : Service(), BleServer.Listener {
             if (::sleep.isInitialized) sleep.smartTick()
         } else if (ACTION_HR_SAMPLE == a) {
             onHrSampleAlarm()
+        } else if (ACTION_HR_CAP == a) {
+            hrWindowCap.run()
         } else if (ACTION_NOTIF_OPEN == a || ACTION_NOTIF_DISMISS == a) {
             val id = intent!!.getLongExtra("id", 0)
             val m = msg("notify")
@@ -1288,42 +1300,77 @@ class WatchLinkService : Service(), BleServer.Listener {
 
     // ---- (c) 5-minute HR samples + 10-minute activity push + (d) storage ----
     /**
-     * Open one HR acquisition and hold the CPU while the sensor looks for a reading: at most [HR_WINDOW_MAX_MS],
-     * ended early by [HrWindow] at the first usable reading or after the NO_CONTACT grace. Called by the 5-minute
-     * sample alarm, at service start, and — for the bucket grid points it shares — from [runScheduledWork] too. The
-     * bucket mean is accumulated per reading (see the sensor sink), so ending early loses nothing GB stores.
-     * [batched] is only for the per-acquisition log: it records that a bucket close rode this window's wakelock.
+     * Open one HR acquisition: at most [HR_WINDOW_MAX_MS], ended early by [HrWindow] at the first fresh usable
+     * reading or after the NO_CONTACT grace. Called by the 5-minute sample alarm, at service start, and — for the
+     * bucket grid points it shares — from [runScheduledWork] too. The bucket mean is accumulated per reading (see
+     * the sensor sink), so ending early loses nothing GB stores. [batched] is only for the per-acquisition log.
+     *
+     * On the wake-up HR variant ([Sensors.hrWakeUp]) nothing holds the CPU: the hub wakes it with the reading, and
+     * an exact wake-up alarm at the cap ends a window that never gets one. Without that variant the `"hr-window"`
+     * wakelock is held for the window as before (about 6 s per reading). Skipped while charging or off the wrist.
      */
     private fun startHrWindow(why: String, batched: Boolean = false) {
         endHrWindow("restart")   // invariant: at most one open window / wakelock token
-        hrWindow = HrWindow(SystemClock.elapsedRealtime(), HR_WINDOW_MAX_MS)
+        val skip = HrSampleSchedule.skipReason(batChg == 1, if (::sleep.isInitialized) sleep.wornNow() else true)
+        if (skip != null) {
+            Log.i(TAG, "HR acq ($why) outcome=skipped($skip)" + (if (batched) " bucket-batched" else ""))
+            return
+        }
+        val start = SystemClock.elapsedRealtime()
+        hrWindow = HrWindow(start, HR_WINDOW_MAX_MS)
         hrBatched = batched
-        Log.i(TAG, "HR acquisition start ($why, cap " + HR_WINDOW_MAX_MS / 1000 + " s, ends at the first usable"
-                + " reading), fgs types=connectedDevice" + (if (fgsHealth) "|health" else ""))
+        sensors.resetHrStats()
         sensors.wantHr(REASON_HR_WINDOW, true)
         // The platform timeout is only a backstop: the window (and this lock) ends at the reading or at the cap.
         // Nothing here or in the wake path waits on BLE, so the lock is never held across a radio transfer.
-        wakeHrToken = wakeAcquire("hr-window", HR_WINDOW_MAX_MS)
+        if (!sensors.hrWakeUp()) wakeHrToken = wakeAcquire("hr-window", HR_WINDOW_MAX_MS)
         h.postDelayed(hrWindowCap, HR_WINDOW_MAX_MS)
+        armHrCap(start + HR_WINDOW_MAX_MS)
     }
 
-    /** End the HR acquisition (reading, no-contact, or cap): sensor off, wakelock released, at most once per window. */
+    /** Wake-up alarm at the window's cap: a Handler delay does not run while the CPU sleeps. Cancelled at the end. */
+    private fun armHrCap(atElapsed: Long) {
+        val am = getSystemService(AlarmManager::class.java)
+        var pi = hrCapPi
+        if (pi == null) {
+            pi = PendingIntent.getService(
+                this, 97, Intent(this, WatchLinkService::class.java).setAction(ACTION_HR_CAP),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            hrCapPi = pi
+        }
+        if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, atElapsed, pi)
+        else am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, atElapsed, pi)
+    }
+
+    /**
+     * End the HR acquisition (reading, no-contact, or cap): sensor off, wakelock and cap alarm released, at most
+     * once per window. Only a fresh reading is stored; any other outcome leaves the slot empty.
+     */
     private fun endHrWindow(why: String) {
         val w = hrWindow ?: return
         hrWindow = null
         h.removeCallbacks(hrWindowCap)
         h.removeCallbacks(hrWindowNoContact)
+        hrCapPi?.let { getSystemService(AlarmManager::class.java).cancel(it) }
+        val variant = sensors.variant()
+        val stale = sensors.hrDropped() + w.earlySamples()
+        val staleAge = sensors.hrDroppedOldestMs()
         sensors.wantHr(REASON_HR_WINDOW, false)
         wakeRelease(wakeHrToken)
         wakeHrToken = 0
-        // One line per acquisition. The held duration is the battery cost that shows up as the "watchlink:work"
-        // partial wakelock in batterystats, so it can be checked in logcat.
-        Log.d(TAG, "acq end=" + why + " held=" + w.holdMs(SystemClock.elapsedRealtime())
-                + "ms samples=" + w.validSamples()
-                + (if (w.lastBpm() > 0) " bpm=" + w.lastBpm() else " no-reading")
+        wakeRelease(wakeHrGraceToken)
+        wakeHrGraceToken = 0
+        val bpm = w.lastBpm()
+        // One line per acquisition: the variant, whether a fresh reading came, and how many replayed/older events
+        // were dropped (with the oldest one's age), so the timestamp clock can be checked on the watch.
+        Log.i(TAG, "HR acq variant=" + variant
+                + " outcome=" + (if (bpm > 0) "fresh" else "no-fresh") + "(" + why + ")"
+                + " samples=" + w.validSamples() + " stale=" + stale + " staleAge=" + staleAge + "ms"
+                + " held=" + w.holdMs(SystemClock.elapsedRealtime()) + "ms"
+                + (if (bpm > 0) " bpm=$bpm" else "")
                 + (if (hrBatched) " bucket-batched" else ""))
         hrBatched = false
-        val bpm = w.lastBpm()
         if (bpm > 0) {
             val at = log.now()
             val total = sensors.stepTotal()
@@ -1433,6 +1480,17 @@ class WatchLinkService : Service(), BleServer.Listener {
      * never held across a BLE transfer.
      */
     private fun runScheduledWork(why: String) {
+        // The HR window no longer holds a wakelock on the wake-up sensor, so this wake's own work (bucket close,
+        // queueing its push, re-arming) runs under a short token of its own (a few ms in practice).
+        val token = wakeAcquire("grid", GRID_WAKE_MAX_MS)
+        try {
+            runScheduledWorkHeld(why)
+        } finally {
+            wakeRelease(token)
+        }
+    }
+
+    private fun runScheduledWorkHeld(why: String) {
         val now = log.now()
         val plan = SampleWake.plan(now, log.lastClosedEnd, nextBucketEnd, nextHrSampleAt)
         if (!plan.anythingDue()) {
@@ -1551,6 +1609,7 @@ class WatchLinkService : Service(), BleServer.Listener {
         const val ACTION_BUCKET = "org.circa.watchlink.BUCKET"
         const val ACTION_SMART_TICK = "org.circa.watchlink.SMART_TICK"
         const val ACTION_HR_SAMPLE = "org.circa.watchlink.HR_SAMPLE"
+        const val ACTION_HR_CAP = "org.circa.watchlink.HR_CAP"
         const val ACTION_NOTIF_OPEN = "org.circa.watchlink.NOTIF_OPEN"
         const val ACTION_NOTIF_DISMISS = "org.circa.watchlink.NOTIF_DISMISS"
         const val ACTION_CALL_ACCEPT = "org.circa.watchlink.CALL_ACCEPT"
@@ -1697,11 +1756,14 @@ class WatchLinkService : Service(), BleServer.Listener {
         }
 
         /**
-         * Hard cap of one HR acquisition (was 20 s, held ~19 s per acquisition in the 2026-10-04 battery log).
+         * Hard cap of one HR acquisition (was 20 s, then 12 s; a real PPG reading takes about 6.2 s on the watch).
          * The window normally ends at the first usable reading (see [HrWindow]); this bounds the case where the
          * sensor has nothing to give, which is recorded as "no reading" (GB `hrm` = 0).
          */
-        const val HR_WINDOW_MAX_MS = 12_000L
+        const val HR_WINDOW_MAX_MS = 10_000L
+
+        /** Backstop of the short wakelock around one scheduled grid wake ([runScheduledWork]). */
+        const val GRID_WAKE_MAX_MS = 2_000L
 
         /** Sensors.wantHr reason: the window opened by the 5-minute sample schedule (feeds the open GB bucket too). */
         const val REASON_HR_WINDOW = "hr-window"

@@ -113,6 +113,7 @@ class SettingsController(context: Context, private val finish: () -> Unit) {
     fun setUsbData(mode: UsbDataMode) = change { setUsbData(mode) }
     fun setAutoReboot(ms: Long) = change { setAutoReboot(ms) }
     fun setWifiAutoOff(ms: Long) = change { setWifiAutoOff(ms) }
+    fun setWifiOffWhenLinked(on: Boolean) = change { setWifiOffWhenLinked(on) }
     fun setInternetCheck(check: InternetCheck) = change { setInternetCheck(check) }
     fun setWifiMacRandomization(on: Boolean) = change { setWifiMacRandomization(on) }
     fun setBackgroundScanning(on: Boolean) = change { setBackgroundScanning(on) }

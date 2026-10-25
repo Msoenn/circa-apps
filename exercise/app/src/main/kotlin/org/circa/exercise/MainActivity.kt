@@ -66,8 +66,11 @@ class MainActivity : ComponentActivity(), Actions {
         if (recording()) screen = Screen.ConfirmEnd
     }
 
+    private var pendingGps = false
+
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         pendingStart?.let { pendingStart = null; startNow(it) }
+        if (pendingGps) { pendingGps = false; ExerciseService.send(this, ExerciseService.ACTION_GPS_ON) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,6 +111,15 @@ class MainActivity : ComponentActivity(), Actions {
         // An auto workout that started in the background could not take the location service type (and so no GPS):
         // the app is visible now, which allows it. Re-promoting the service is harmless when GPS already works.
         Live.view.value?.let { if (it.type.gps && it.gps == GpsState.SEARCHING) ExerciseService.send(this, ExerciseService.ACTION_RESTORE) }
+        // Someone is looking: the service switches from batched to live delivery (and back in onStop).
+        Live.uiVisible = true
+        if (Live.view.value != null) ExerciseService.send(this, ExerciseService.ACTION_UI)
+    }
+
+    override fun onStop() {
+        Live.uiVisible = false
+        if (Live.view.value != null) ExerciseService.send(this, ExerciseService.ACTION_UI)
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -120,7 +132,8 @@ class MainActivity : ComponentActivity(), Actions {
 
     /** The session is on disk but no service has it in memory (the process died): restart the service. */
     private fun restoreIfNeeded() {
-        if (Live.view.value == null && Live.isRecording(this)) ExerciseService.send(this, ExerciseService.ACTION_RESTORE)
+        // (also a stale one: the service ends it at its last data instead of continuing it)
+        if (Live.view.value == null && (Live.isRecording(this) || Live.staleOnDisk(this))) ExerciseService.send(this, ExerciseService.ACTION_RESTORE)
     }
 
     private fun recording(): Boolean = Live.view.value?.phase.let { it == Phase.RECORDING || it == Phase.PAUSED } || Live.isRecording(this)
@@ -188,6 +201,14 @@ class MainActivity : ComponentActivity(), Actions {
     }
 
     override fun keepAuto() { ExerciseService.send(this, ExerciseService.ACTION_AUTO_KEEP) }
+
+    override fun useGps() {
+        val needed = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (needed.isEmpty()) ExerciseService.send(this, ExerciseService.ACTION_GPS_ON)
+        else { pendingGps = true; permissions.launch(needed.toTypedArray()) }
+        screen = Screen.Live
+    }
 
     override fun discardAuto() {
         ExerciseService.send(this, ExerciseService.ACTION_AUTO_DISCARD)

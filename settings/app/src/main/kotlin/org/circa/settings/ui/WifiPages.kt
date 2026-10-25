@@ -34,6 +34,7 @@ import org.circa.settings.data.WifiSnapshot
 import org.circa.settings.model.InternetCheck
 import org.circa.settings.model.JoinOutcome
 import org.circa.settings.model.WifiAutoOff
+import org.circa.settings.model.WifiOffWhenLinked
 import org.circa.settings.model.SettingsPage
 import org.circa.settings.model.WifiEntry
 import org.circa.settings.model.WifiModel
@@ -175,10 +176,14 @@ internal fun WifiPage(c: SettingsController) {
 
 @Composable
 internal fun WifiAutoOffPage(c: SettingsController) = ListPage(c, SettingsPage.WIFI_AUTO_OFF) { spec ->
-    val current = c.settingsState.value.wifiAutoOffMs
+    val g = c.settingsState.value
     WifiAutoOff.OPTIONS.forEach { ms ->
-        radioRow("wifi_auto_off_$ms", spec, WifiAutoOff.option(ms), current == ms) { c.setWifiAutoOff(ms) }
+        radioRow("wifi_auto_off_$ms", spec, WifiAutoOff.option(ms), g.wifiAutoOffMs == ms) { c.setWifiAutoOff(ms) }
     }
+    toggleRow(
+        "wifi_off_when_linked", spec, "When phone connected", WifiOffWhenLinked.on(g.wifiOffWhenLinkedMs),
+        CircaSymbols.Outlined.Smartphone, secondary = WifiOffWhenLinked.secondary(g.wifiOffWhenLinkedMs),
+    ) { c.setWifiOffWhenLinked(it) }
 }
 
 @Composable

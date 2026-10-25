@@ -44,13 +44,21 @@ class WearGestureLogicTest {
     }
 
     @Test
-    fun offBodyListensOnlyWithPreferenceCredentialAndSensor() {
+    fun offBodyListensWheneverTheSensorExists() {
+        // The wrist state also drives the always-on face and tilt-to-wake, so it is needed even with
+        // "lock when taken off" off or no PIN set.
         val logic = WearGestureLogic()
-        assertTrue(logic.offBodyShouldListen(enabled = true, secure = true, sensorAvailable = true))
-        assertFalse(logic.offBodyShouldListen(enabled = false, secure = true, sensorAvailable = true))
-        // No PIN set: never lock, and no reason to listen.
-        assertFalse(logic.offBodyShouldListen(enabled = true, secure = false, sensorAvailable = true))
-        assertFalse(logic.offBodyShouldListen(enabled = true, secure = true, sensorAvailable = false))
+        assertTrue(logic.offBodyShouldListen(sensorAvailable = true))
+        assertFalse(logic.offBodyShouldListen(sensorAvailable = false))
+    }
+
+    @Test
+    fun offBodyIsTrackedEvenWhenItDoesNotLock() {
+        val logic = WearGestureLogic()
+        assertEquals(OffBodyAction.IGNORE, logic.offBodyAction(value = 0.0f, secure = false, prefEnabled = false))
+        assertTrue(logic.offBody)
+        // ... and tilt-to-wake ignores raises off the wrist.
+        assertEquals(TiltAction.IGNORE, logic.tiltAction(nowUptimeMs = 10_000L, value = 1f, theaterModeOn = false))
     }
 
     // ---- tilt events ---------------------------------------------------------------------------

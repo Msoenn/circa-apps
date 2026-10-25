@@ -64,12 +64,12 @@ class WearGestureLogic(private val tiltDebounceMs: Long = TILT_DEBOUNCE_MS) {
         armedAtUptimeMs != null && nowUptimeMs - armedAtUptimeMs in 0 until ARMING_GRACE_MS
 
     /**
-     * Off-body auto-lock is worth listening for only while the preference is on, a secure credential
-     * (a PIN) is set and the sensor exists. With no credential there is nothing to lock, and the
-     * sensor would only drain the hub for nothing.
+     * The off-body sensor is registered whenever it exists: besides "lock when taken off" it tells the
+     * always-on face to turn off while the watch is not worn (AodPresence) and makes tilt-to-wake
+     * ignore raises off the wrist. It is an on-change wake-up sensor that only reports transitions,
+     * so listening costs next to nothing.
      */
-    fun offBodyShouldListen(enabled: Boolean, secure: Boolean, sensorAvailable: Boolean): Boolean =
-        enabled && secure && sensorAvailable
+    fun offBodyShouldListen(sensorAvailable: Boolean): Boolean = sensorAvailable
 
     /**
      * [value] is `SensorEvent.values[0]` from the off-body sensor: 0.0 = off the wrist, 1.0 = on it.

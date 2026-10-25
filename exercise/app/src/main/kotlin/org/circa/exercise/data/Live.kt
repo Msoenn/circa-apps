@@ -1,6 +1,7 @@
 package org.circa.exercise.data
 
 import android.content.Context
+import android.os.SystemClock
 import android.provider.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +35,8 @@ data class LiveView(
     /** An auto-detected walk/run, and whether it still waits for Keep / Discard. */
     val auto: Boolean = false,
     val autoPending: Boolean = false,
+    /** A GPS activity recorded without GPS (an auto workout): the controls offer "Use GPS". */
+    val canUseGps: Boolean = false,
 ) {
     val hrScale: Float get() = Zones.scale(hr, maxHr)
 }
@@ -45,6 +48,9 @@ data class LiveView(
 object Live {
     val view = MutableStateFlow<LiveView?>(null)
     val pending = MutableStateFlow<Summary?>(null)
+
+    /** The app's activity is started (visible): the service delivers live, not in batches. */
+    @Volatile var uiVisible = false
 
     /** Emulator-only fake heart rate (DebugReceiver); null = off. */
     @Volatile var fakeHr: Int? = null
@@ -62,16 +68,31 @@ object Live {
         }
     }
 
+    /** Wall-clock time of this boot. */
+    fun bootWallMs(): Long = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+
+    /**
+     * The session on disk that the service will continue: active and not stale ([Workout.isStale]: a recording cut by
+     * a power-off, or an auto one without data for too long). A stale one is not "recording" for anyone (launcher
+     * indicator, auto-detection); the service ends it at its last data on its next start.
+     */
+    private fun activeOnDisk(ctx: Context) =
+        Storage(ctx).loadActive()?.takeIf { it.isActive && !it.isStale(System.currentTimeMillis(), bootWallMs()) }
+
+    /** A session is on disk that should be closed (stale) while no service holds a workout in this process. */
+    fun staleOnDisk(ctx: Context): Boolean =
+        view.value == null && Storage(ctx).loadActive()?.isStale(System.currentTimeMillis(), bootWallMs()) == true
+
     /** True while a workout is recording or paused (also before the service restored it after a process death). */
     fun isRecording(ctx: Context): Boolean {
         view.value?.let { return it.phase != Phase.FINISHED }
-        return Storage(ctx).loadActive()?.isActive == true
+        return activeOnDisk(ctx) != null
     }
 
     /** The active workout's type (recording or paused), or null. */
     fun activeType(ctx: Context): ActivityType? {
         view.value?.let { return if (it.phase != Phase.FINISHED) it.type else null }
-        return Storage(ctx).loadActive()?.takeIf { it.isActive }?.type
+        return activeOnDisk(ctx)?.type
     }
 
     /**
@@ -80,7 +101,7 @@ object Live {
      */
     fun state(ctx: Context): WorkoutState {
         view.value?.takeIf { it.phase != Phase.FINISHED }?.let { return WorkoutState.of(it.type.id, it.phase, it.startMs) }
-        val w = Storage(ctx).loadActive()?.takeIf { it.isActive }
+        val w = activeOnDisk(ctx)
         return if (w != null) WorkoutState.of(w.type.id, w.phase, w.startMs) else WorkoutState.IDLE_STATE
     }
 

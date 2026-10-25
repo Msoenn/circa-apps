@@ -36,7 +36,7 @@ data class BedtimeSchedule(
 data class BedtimeState(
     val on: Boolean = false,
     val schedule: BedtimeSchedule = BedtimeSchedule.DEFAULT,
-    val startWhenAsleep: Boolean = false,
+    val startWhenAsleep: Boolean = true,
 )
 
 object BedtimeKeys {

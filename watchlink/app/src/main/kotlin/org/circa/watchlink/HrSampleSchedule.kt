@@ -32,5 +32,16 @@ class HrSampleSchedule(
 
         /** A pending sample closer than this is treated as due, so an early-firing alarm re-arms the next grid. */
         const val PENDING_SLACK_MS = 1_000L
+
+        /**
+         * Why a grid sample is not taken, or null to take it: on the charger, or off the wrist by the off-body
+         * sensor. Neither has skin contact, so the PPG could only report no-contact. The slot then stores nothing.
+         */
+        @JvmStatic
+        fun skipReason(charging: Boolean, worn: Boolean): String? = when {
+            charging -> "charging"
+            !worn -> "off-wrist"
+            else -> null
+        }
     }
 }

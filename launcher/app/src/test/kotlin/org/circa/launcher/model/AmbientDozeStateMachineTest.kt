@@ -1,5 +1,6 @@
 package org.circa.launcher.model
 
+import org.circa.launcher.model.AmbientDozeStateMachine.CommitAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -83,6 +84,80 @@ class AmbientDozeStateMachineTest {
 
         assertEquals(AmbientDozeStateMachine.Screen.DOZE_SUSPEND, machine.screen)
         assertEquals(AmbientDozeStateMachine.NEVER, machine.holdUntilMillis)
+    }
+
+    @Test
+    fun holdEndsOnTheCommitOfAFrameRequestedInDoze() {
+        val machine = AmbientDozeStateMachine()
+        machine.onMinuteTick(0L)
+
+        // The display has not reached DOZE yet: that frame may be dropped, draw another.
+        assertEquals(CommitAction.DRAW_AGAIN, machine.onFrameCommitted(displayInDoze = false))
+        assertEquals(AmbientDozeStateMachine.Screen.DOZE, machine.screen)
+        // First commit seen in DOZE: one more frame, drawn entirely in DOZE.
+        assertEquals(CommitAction.DRAW_AGAIN, machine.onFrameCommitted(displayInDoze = true))
+        // Its commit ends the hold.
+        assertEquals(CommitAction.END_HOLD, machine.onFrameCommitted(displayInDoze = true))
+    }
+
+    @Test
+    fun aDisplayLeavingDozeRestartsTheGate() {
+        val machine = AmbientDozeStateMachine()
+        machine.onStarted(0L)
+        assertEquals(CommitAction.DRAW_AGAIN, machine.onFrameCommitted(displayInDoze = true))
+        assertEquals(CommitAction.DRAW_AGAIN, machine.onFrameCommitted(displayInDoze = false))
+        assertEquals(CommitAction.DRAW_AGAIN, machine.onFrameCommitted(displayInDoze = true))
+        assertEquals(CommitAction.END_HOLD, machine.onFrameCommitted(displayInDoze = true))
+    }
+
+    @Test
+    fun aNewHoldNeedsItsOwnFrameInDoze() {
+        val machine = AmbientDozeStateMachine()
+        machine.onStarted(0L)
+        assertEquals(CommitAction.DRAW_AGAIN, machine.onFrameCommitted(displayInDoze = true))
+
+        // A tick restarts the hold before it ended: the DOZE seen for the old frame does not count.
+        machine.onMinuteTick(minute)
+        assertEquals(CommitAction.DRAW_AGAIN, machine.onFrameCommitted(displayInDoze = true))
+        assertEquals(CommitAction.END_HOLD, machine.onFrameCommitted(displayInDoze = true))
+    }
+
+    @Test
+    fun commitsOutsideAHoldAreIgnored() {
+        val machine = AmbientDozeStateMachine()
+        assertEquals(CommitAction.IGNORE, machine.onFrameCommitted(displayInDoze = true))
+        machine.onStarted(0L)
+        machine.onHoldElapsed()
+        assertEquals(CommitAction.IGNORE, machine.onFrameCommitted(displayInDoze = true))
+        machine.onHidden()
+        assertEquals(CommitAction.IGNORE, machine.onFrameCommitted(displayInDoze = true))
+    }
+
+    @Test
+    fun hiddenTurnsThePanelOffUntilShownAgain() {
+        val machine = AmbientDozeStateMachine()
+        machine.onMinuteTick(0L)
+
+        machine.onHidden()
+        assertEquals(AmbientDozeStateMachine.Phase.OFF, machine.phase)
+        assertEquals(AmbientDozeStateMachine.Screen.OFF, machine.screen)
+        assertEquals(AmbientDozeStateMachine.NEVER, machine.holdUntilMillis)
+
+        // A late cap does not bring the panel back.
+        machine.onHoldElapsed()
+        assertEquals(AmbientDozeStateMachine.Screen.OFF, machine.screen)
+
+        // Shown again: the first-frame (entry) hold.
+        assertEquals(AmbientDozeStateMachine.ENTRY_HOLD_MILLIS, machine.onStarted(minute))
+        assertEquals(AmbientDozeStateMachine.Screen.DOZE, machine.screen)
+    }
+
+    @Test
+    fun stoppedWhileHiddenIsIdle() {
+        val machine = AmbientDozeStateMachine()
+        machine.onHidden()
+        machine.onStopped()
+        assertEquals(AmbientDozeStateMachine.Screen.DOZE_SUSPEND, machine.screen)
     }
 
     @Test

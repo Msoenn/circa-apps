@@ -105,6 +105,19 @@ object Geo {
     /** km/h, or null with too little data. */
     fun speedKmh(distanceM: Double, seconds: Double): Double? =
         if (distanceM < 10 || seconds <= 0) null else distanceM / seconds * 3.6
+
+    /**
+     * Step length in metres for distance from steps (a recording without GPS): 0.415 x height walking, 0.65 x height
+     * running; 170 cm when the profile has no height.
+     */
+    fun strideM(heightCm: Int?, type: ActivityType): Double {
+        val h = (heightCm?.takeIf { it in 100..250 } ?: DEFAULT_HEIGHT_CM) / 100.0
+        return h * if (type == ActivityType.RUN || type == ActivityType.INDOOR_RUN) RUN_STRIDE else WALK_STRIDE
+    }
+
+    const val DEFAULT_HEIGHT_CM = 170
+    private const val WALK_STRIDE = 0.415
+    private const val RUN_STRIDE = 0.65
 }
 
 /** Display formatting (ASCII digits, no locale grouping, so values never wrap or change width oddly). */

@@ -23,6 +23,7 @@ This app only writes the keys; the framework reads and applies them.
 | Auto restart | `Settings.Global circa_auto_reboot_ms` | unset = 18 h, 0 = off |
 | USB data | `Settings.Global circa_usb_data` | unset/1 = on, 0 = charging only, 2 = charging only when locked |
 | Turn off Wi-Fi when unused | `Settings.Global circa_wifi_auto_off_ms` | unset = 15 min, 0 = off |
+| Turn off Wi-Fi when phone connected | `Settings.Global circa_wifi_off_when_linked_ms` | unset = 10 min, 0 = off; the system turns Wi-Fi off, even when connected, once the phone link has been up this long and the screen has then been off 2 min (not while Wi-Fi debugging is on) |
 | Internet check | `Settings.Global captive_portal_mode` | unset/0 = off, 1 = standard |
 | Random Wi-Fi address | `Settings.Global non_persistent_mac_randomization_force_enabled` | 1 = on; unset/other = off (Circa default 1) |
 | Background scanning | `Settings.Global wifi_scan_always_enabled` and `ble_scan_always_enabled` | on only when both are 1; otherwise off |

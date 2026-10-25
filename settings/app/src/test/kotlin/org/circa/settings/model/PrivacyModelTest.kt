@@ -39,6 +39,21 @@ class PrivacyModelTest {
     }
 
     @Test
+    fun wifiOffWhenLinked() {
+        assertEquals(600_000L, WifiOffWhenLinked.parse(null))
+        assertEquals(0L, WifiOffWhenLinked.parse("0"))
+        assertEquals(0L, WifiOffWhenLinked.parse("-1"))
+        assertEquals(300_000L, WifiOffWhenLinked.parse(" 300000 "))
+        assertEquals(600_000L, WifiOffWhenLinked.parse("soon"))
+        assertTrue(WifiOffWhenLinked.on(WifiOffWhenLinked.parse(null)))
+        assertFalse(WifiOffWhenLinked.on(0L))
+        assertEquals("600000", WifiOffWhenLinked.encode(true))
+        assertEquals("0", WifiOffWhenLinked.encode(false))
+        assertEquals("After 10 min, screen off", WifiOffWhenLinked.secondary(600_000L))
+        assertEquals("Wi-Fi stays on", WifiOffWhenLinked.secondary(0L))
+    }
+
+    @Test
     fun internetCheckTreatsUnsetAsOff() {
         assertEquals(InternetCheck.OFF, InternetCheck.parse(null))
         assertEquals(InternetCheck.OFF, InternetCheck.parse("0"))

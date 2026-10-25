@@ -27,6 +27,7 @@ import org.circa.launcher.model.OffBodyAction
 import org.circa.launcher.model.TiltAction
 import org.circa.launcher.model.TiltSensitivity
 import org.circa.launcher.model.WearGestureLogic
+import org.circa.launcher.model.WristPresence
 
 /**
  * Tilt-to-wake and lock-when-taken-off (F6; launcher/README.md). Both are *wake-up*
@@ -45,8 +46,10 @@ import org.circa.launcher.model.WearGestureLogic
  *   and DEVICE_POWER, both already held, are what make it legal) only if the face is toward the user
  *   and held; it then returns to ambient quickly when nobody touches the watch, and logs every event.
  * * **Lock when taken off** — `android.sensor.low_latency_offbody_detect` (type 34) has a wake-up
- *   variant too; registered while the preference ([LauncherSettings.lockWhenTakenOff], default on)
- *   and a secure credential are set. Off the wrist it locks immediately through the framework's own
+ *   variant too; registered whenever it exists, because the wrist state also turns the always-on
+ *   face off while the watch is not worn ([WristPresence], `AodPresence`) and makes tilt-to-wake
+ *   ignore raises off the wrist. It locks only while the preference
+ *   ([LauncherSettings.lockWhenTakenOff], default on) and a secure credential are set: off the wrist it locks immediately through the framework's own
  *   key-gesture path `IWindowManager.lockNow(null)` (hidden; enforces DEVICE_POWER), falling back to
  *   `PowerManager.goToSleep` (screen off ⇒ the keyguard locks at once, `lock_screen_lock_after_timeout
  *   = 0`, launcher/README.md).
@@ -213,9 +216,7 @@ class WakeGestures(private val context: Context) {
         }
 
         val secure = keyguardManager?.isDeviceSecure == true
-        val wantOffBody = logic.offBodyShouldListen(
-            lockWhenTakenOff(), secure, available && offBodySensor != null,
-        )
+        val wantOffBody = logic.offBodyShouldListen(available && offBodySensor != null)
         if (wantOffBody && !offBodyRegistered) {
             offBodyRegistered = offBodySensor?.let {
                 sensorManager?.registerListener(offBodyListener, it, SensorManager.SENSOR_DELAY_NORMAL) == true
@@ -304,10 +305,15 @@ class WakeGestures(private val context: Context) {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
 
-    /** Feed one off-body value (0.0 = off the wrist) through the policy and lock if it says so. */
+    /**
+     * Feed one off-body value (0.0 = off the wrist) through the policy, publish it for the always-on
+     * face ([WristPresence]) and lock if the policy says so.
+     */
     private fun onOffBodyValue(value: Float) {
         val secure = keyguardManager?.isDeviceSecure == true
-        if (logic.offBodyAction(value, secure, lockWhenTakenOff()) != OffBodyAction.LOCK) return
+        val action = logic.offBodyAction(value, secure, lockWhenTakenOff())
+        WristPresence.update(logic.offBody, SystemClock.elapsedRealtime())
+        if (action != OffBodyAction.LOCK) return
         val path = lockNow()
         if (path != null) Log.i(TAG, "off-body: left the wrist -> locked ($path)")
     }

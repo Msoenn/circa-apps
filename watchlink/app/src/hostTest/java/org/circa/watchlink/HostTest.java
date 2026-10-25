@@ -306,16 +306,16 @@ public final class HostTest {
         // 6b. HR acquisition: ends at the first usable reading, or at the hard cap (the wakelock's worst case)
         int LOW = 1, MED = HrWindow.ACCURACY_MEDIUM, HIGH = 3;
         HrWindow hw = new HrWindow(0, 10_000);
-        check(!hw.onSample(0, HIGH), "hr window: bpm 0 is not a reading");
-        check(!hw.onSample(-1, HIGH), "hr window: negative bpm is not a reading");
-        check(!hw.onSample(70, 0), "hr window: accuracy 0 is not usable");
-        check(!hw.onSample(70, -1), "hr window: no contact is not usable");
+        check(!hw.onSample(0, HIGH, 6_200), "hr window: bpm 0 is not a reading");
+        check(!hw.onSample(-1, HIGH, 6_200), "hr window: negative bpm is not a reading");
+        check(!hw.onSample(70, 0, 6_200), "hr window: accuracy 0 is not usable");
+        check(!hw.onSample(70, -1, 6_200), "hr window: no contact is not usable");
         check(!hw.readingReady() && hw.validSamples() == 0 && hw.lastBpm() == 0,
                 "hr window: not ready before a reading");
-        check(!hw.onSample(69, LOW), "hr window: a LOW warm-up reading does not end the window");
-        check(hw.onSample(71, MED), "hr window: the first MEDIUM+ reading ends the window");
+        check(!hw.onSample(69, LOW, 6_200), "hr window: a LOW warm-up reading does not end the window");
+        check(hw.onSample(71, MED, 6_200), "hr window: the first MEDIUM+ reading ends the window");
         check(hw.readingReady() && hw.validSamples() == 1 && hw.lastBpm() == 71, "hr window: reading kept");
-        check(hw.onSample(72, HIGH), "hr window: further usable readings stay ready");
+        check(hw.onSample(72, HIGH, 6_200), "hr window: further usable readings stay ready");
 
         HrWindow hwCap = new HrWindow(0, 10_000);
         check(!hwCap.capReached(9_999), "hr window: cap not reached at 9.999 s");
@@ -344,7 +344,7 @@ public final class HostTest {
         HrWindow ncRead = new HrWindow(0, 12_000);
         check(!ncRead.onNoContact(400), "hr window: a brief NO_CONTACT does not end the window");
         check(!ncRead.shouldEnd(3_399), "hr window: a reading may still arrive inside the grace");
-        check(ncRead.onSample(72, MED), "hr window: a usable reading inside the grace ends the window");
+        check(ncRead.onSample(72, MED, 3_000), "hr window: a usable reading inside the grace ends the window");
         check(ncRead.readingReady() && !ncRead.noContactTimedOut(3_400),
                 "hr window: the reading wins over the grace");
         ncRead.onNoContact(4_000);
@@ -353,6 +353,51 @@ public final class HostTest {
         HrWindow ncCap = new HrWindow(0, 12_000);
         check(!ncCap.shouldEnd(11_999) && ncCap.shouldEnd(12_000),
                 "hr window: the cap still ends a window with no reading and no NO_CONTACT");
+
+        // 6b''. Freshness: a reading only counts when it was measured after the window opened. Android replays the
+        // HR sensor's cached last event to every new listener; that replay used to end the window in 20-60 ms.
+        HrWindow fresh = new HrWindow(100_000, 10_000);
+        check(!fresh.onSample(64, HIGH, 40_000), "hr window: a reading measured before the window does not count");
+        check(!fresh.onSample(64, HIGH, 99_999), "hr window: 1 ms before the window opened is still stale");
+        check(!fresh.readingReady() && fresh.lastBpm() == 0 && fresh.earlySamples() == 2,
+                "hr window: stale readings are counted, not kept");
+        check(fresh.onSample(71, MED, 106_200), "hr window: the first fresh MEDIUM+ reading ends the window");
+        check(fresh.lastBpm() == 71 && fresh.validSamples() == 1, "hr window: the fresh value is the sample");
+
+        // No fresh reading: only the replay arrives, then the cap. The slot stores nothing (lastBpm 0).
+        HrWindow noFresh = new HrWindow(100_000, 10_000);
+        noFresh.onSample(88, HIGH, 20_000);
+        check(!noFresh.shouldEnd(109_999) && noFresh.shouldEnd(110_000) && noFresh.capReached(110_000),
+                "hr window: no fresh reading -> ends at the cap");
+        check(noFresh.lastBpm() == 0 && noFresh.validSamples() == 0,
+                "hr window: no fresh reading stores nothing, never the stale value");
+
+        // HrGate (Sensors): events measured before the sensor was turned on are replays; later ones must be newer
+        // than the last accepted one (a duplicate across the wake-up / plain variant switch is dropped).
+        HrGate gate = new HrGate();
+        long S = 5_000_000_000L;   // sensor on at 5 s (elapsedRealtimeNanos)
+        gate.sensorOn(S);
+        check(!gate.accept(S - 3_600_000_000L, S + 30_000_000L), "hr gate: the replayed cached event is dropped");
+        check(!gate.accept(S, S + 31_000_000L), "hr gate: an event stamped at the registration instant is dropped");
+        check(gate.dropped() == 2 && gate.oldestDroppedAgeMs() == 3_630L,
+                "hr gate: drops counted with the oldest age, got " + gate.dropped() + "/" + gate.oldestDroppedAgeMs());
+        check(gate.accept(S + 6_200_000_000L, S + 6_210_000_000L), "hr gate: a reading measured after power-up passes");
+        check(!gate.accept(S + 6_200_000_000L, S + 6_220_000_000L), "hr gate: the same event twice is dropped");
+        check(!gate.accept(S + 6_100_000_000L, S + 6_230_000_000L), "hr gate: an older event than the last is dropped");
+        check(gate.accept(S + 7_200_000_000L, S + 7_210_000_000L), "hr gate: the next newer reading passes");
+        gate.resetStats();
+        check(gate.dropped() == 0 && gate.oldestDroppedAgeMs() == 0, "hr gate: stats reset per window");
+        gate.sensorOn(S + 600_000_000_000L);
+        check(!gate.accept(S + 7_200_000_000L, S + 600_020_000_000L),
+                "hr gate: after the sensor turns on again, the last reading is a replay");
+        HrGate never = new HrGate();
+        check(!never.accept(1L, 2L), "hr gate: nothing passes before the sensor was turned on");
+
+        // Grid samples are skipped on the charger and off the wrist (no skin contact: the slot stays empty).
+        check(HrSampleSchedule.skipReason(false, true) == null, "hr skip: worn and not charging -> sample");
+        check("charging".equals(HrSampleSchedule.skipReason(true, true)), "hr skip: charging");
+        check("charging".equals(HrSampleSchedule.skipReason(true, false)), "hr skip: charging wins");
+        check("off-wrist".equals(HrSampleSchedule.skipReason(false, false)), "hr skip: off the wrist");
 
         // 6c. Notification alert policy: dedupe by id + one alert per window (nothing here turns the screen on)
         NotifyPolicy np = new NotifyPolicy();

@@ -8,8 +8,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.dreams.DreamService
@@ -17,8 +19,11 @@ import android.text.format.DateFormat
 import android.util.Log
 import android.view.Display
 import org.circa.launcher.model.AmbientDozeStateMachine
-import org.circa.launcher.model.AodBrightness
+import org.circa.launcher.model.AmbientDozeStateMachine.CommitAction
 import org.circa.launcher.model.AmbientDozeStateMachine.Screen
+import org.circa.launcher.model.AodBrightness
+import org.circa.launcher.model.AodPresence
+import org.circa.launcher.model.WristPresence
 
 /**
  * The always-on (ambient/doze) face, as the platform's **doze component**:
@@ -32,8 +37,13 @@ import org.circa.launcher.model.AmbientDozeStateMachine.Screen
  * [AmbientFaceView] and re-renders once a minute, and it keeps the panel in
  * `Display.STATE_DOZE_SUSPEND` between those redraws: that is the state in which the panel holds the
  * last frame itself and the application processor is allowed to suspend. See
- * [AmbientDozeStateMachine] for the state machine (a redraw is given a short `STATE_DOZE` hold first)
- * and for the AOSP `DozeService`/`DozeScreenState`/`DozeUi` behaviour it copies.
+ * [AmbientDozeStateMachine] for the state machine (a redraw is given a short `STATE_DOZE` hold first,
+ * ended by the new frame's commit and covered by a partial wake lock) and for the AOSP
+ * `DozeService`/`DozeScreenState`/`DozeUi` behaviour it copies.
+ *
+ * While the watch is charging, or has been off the wrist for a while ([AodPresence]), the face is not
+ * shown: the dream stays the doze component but asks for `Display.STATE_OFF` and stops its minute
+ * alarm, like stock Wear. It is shown again as soon as the watch is unplugged or back on the wrist.
  *
  * The minute update is an exact **wakeup** alarm for the next whole minute, as AOSP's `DozeUi`
  * schedules it: the platform's own `ACTION_TIME_TICK` is an `ELAPSED_REALTIME` (non-wakeup) alarm
@@ -58,14 +68,46 @@ class AmbientDreamService : DreamService() {
     /** Whether this doze session's first frame has been drawn (it gets the longer entry hold). */
     private var firstFrameDrawn = false
 
+    /** Whether the charger is plugged in (from the sticky battery broadcast, then power events). */
+    private var plugged = false
+
+    /** Why the face is hidden right now (display OFF), or null while it shows. */
+    private var hiddenFor: AodPresence.Reason? = null
+
+    /** Counts holds, so a frame-commit callback left over from an earlier hold is ignored. */
+    private var holdGeneration = 0
+
+    /** `elapsedRealtime` the current hold started, for the log. */
+    private var holdStartedAt = 0L
+
     /**
-     * Ends the current `STATE_DOZE` hold: the frame the hold was for is on the panel, so the panel
-     * may go back to `STATE_DOZE_SUSPEND` and the application processor may suspend again.
+     * Keeps the CPU awake for the length of a `STATE_DOZE` hold, as AOSP's `DozeScreenState` does.
+     * Without it the AP suspends as soon as the alarm's broadcast is done, the hold's [endHold] cap
+     * (a delay on the uptime clock) stalls, and the panel sits in `DOZE` for minutes. Not reference
+     * counted (one hold at a time), and every acquire has a timeout so it can never leak.
      */
-    private val endHold = Runnable {
-        doze.onHoldElapsed()
-        applyPanelState()
-        Log.i(TAG, "redraw hold over, panel ${doze.screen}")
+    private val holdWakeLock: PowerManager.WakeLock? by lazy {
+        getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
+            ?.apply { setReferenceCounted(false) }
+    }
+
+    /**
+     * Ends the current `STATE_DOZE` hold: the frame the hold was for is on the panel (or the cap ran
+     * out), so the panel may go back to `STATE_DOZE_SUSPEND` and the application processor may
+     * suspend again.
+     */
+    private val endHold = Runnable { finishHold("cap") }
+
+    /** Wrist state changes from [WakeGestures] (via [WristPresence]). */
+    private val wristListener: () -> Unit = { updatePresence("wrist") }
+
+    /** Charger plugged in or out. */
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            plugged = intent?.action == Intent.ACTION_POWER_CONNECTED
+            updatePresence("power")
+        }
     }
 
     /** Minute updates, from our own wakeup alarm while dozing and from the platform's tick otherwise. */
@@ -128,24 +170,48 @@ class AmbientDreamService : DreamService() {
             if (dozing) alarmTickFilter else platformTickFilter,
             Context.RECEIVER_NOT_EXPORTED,
         )
+        hiddenFor = null
+        if (dozing) {
+            // Charging and wrist state decide whether the face shows at all (AodPresence).
+            plugged = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)?.let { it != 0 } ?: false
+            registerReceiver(
+                powerReceiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_POWER_CONNECTED)
+                    addAction(Intent.ACTION_POWER_DISCONNECTED)
+                },
+                Context.RECEIVER_EXPORTED,
+            )
+            WristPresence.addListener(wristListener)
+        }
         redraw()
     }
 
     override fun onDreamingStopped() {
         handler.removeCallbacks(endHold)
+        releaseHoldWakeLock()
         cancelMinuteTick()
         runCatching { unregisterReceiver(minuteTick) }
+        if (dozing) {
+            runCatching { unregisterReceiver(powerReceiver) }
+            WristPresence.removeListener(wristListener)
+        }
+        hiddenFor = null
         doze.onStopped()
         callHidden("stopDozing")
         super.onDreamingStopped()
     }
 
     /**
-     * Draws the face and keeps the panel awake for as long as the new frame needs to reach it, then
-     * hands it back to the [endHold] runnable, which suspends it. Called when the dream starts and at
-     * every minute tick.
+     * Draws the face and keeps the panel in `DOZE` (and the CPU awake) until the new frame has been
+     * committed while the display reports `STATE_DOZE` ([onFrameCommit]), or at most the hold's cap
+     * ([endHold]); then the panel suspends. Called when the dream starts, when the face is shown
+     * again, and at every minute tick - which is also when the off-wrist grace is checked, so hiding
+     * the face never needs a wake of its own.
      */
     private fun redraw() {
+        if (dozing && hideIfNeeded()) return
         val now = System.currentTimeMillis()
         face.setFace(
             nowMillis = now,
@@ -160,10 +226,86 @@ class AmbientDreamService : DreamService() {
         // A non-doze run (screensaver preview): draw only - there is no panel state of ours to set.
         if (!dozing) return
         handler.removeCallbacks(endHold)
+        // The cap plus a margin: the lock is released when the hold ends, the timeout is a backstop.
+        holdWakeLock?.acquire(holdMillis + WAKE_LOCK_MARGIN_MILLIS)
+        holdStartedAt = SystemClock.elapsedRealtime()
+        val generation = ++holdGeneration
         applyPanelState()
+        awaitFrameCommit(generation)
         handler.postDelayed(endHold, holdMillis)
         scheduleMinuteTick()
-        Log.i(TAG, "face at $now: panel ${doze.screen} for ${holdMillis}ms")
+        Log.i(TAG, "face at $now: panel ${doze.screen}, hold until frame commit (cap ${holdMillis}ms)")
+    }
+
+    /** Runs [onFrameCommit] when the face's next frame has been committed. */
+    private fun awaitFrameCommit(generation: Int) {
+        face.viewTreeObserver.registerFrameCommitCallback { onFrameCommit(generation) }
+    }
+
+    /**
+     * A frame of the face was committed during the hold. Until the display reports `STATE_DOZE`
+     * (the state change is asynchronous) the frame may not have reached the panel, so another one is
+     * drawn; once a frame requested in DOZE is committed, the hold ends.
+     */
+    private fun onFrameCommit(generation: Int) {
+        if (generation != holdGeneration) return
+        val inDoze = face.display?.state == Display.STATE_DOZE
+        when (doze.onFrameCommitted(inDoze)) {
+            CommitAction.IGNORE -> Unit
+            CommitAction.DRAW_AGAIN -> {
+                face.invalidate()
+                awaitFrameCommit(generation)
+            }
+            CommitAction.END_HOLD -> finishHold("frame committed")
+        }
+    }
+
+    /** Ends the hold (if one is running): panel to `DOZE_SUSPEND`, wake lock released. */
+    private fun finishHold(why: String) {
+        handler.removeCallbacks(endHold)
+        if (doze.phase == AmbientDozeStateMachine.Phase.HOLDING) {
+            doze.onHoldElapsed()
+            applyPanelState()
+            Log.i(TAG, "redraw hold over ($why) after ${SystemClock.elapsedRealtime() - holdStartedAt}ms, panel ${doze.screen}")
+        }
+        releaseHoldWakeLock()
+    }
+
+    private fun releaseHoldWakeLock() {
+        holdWakeLock?.let { if (it.isHeld) it.release() }
+    }
+
+    /**
+     * Re-checks [AodPresence] after a wrist or charger change: hides the face, or shows it again
+     * (through the first-frame path) when the reason it was hidden for has gone.
+     */
+    private fun updatePresence(source: String) {
+        if (!dozing) return
+        if (hideIfNeeded()) return
+        if (hiddenFor == null) return
+        Log.i(TAG, "AOD back on ($source): no longer ${hiddenFor?.label}")
+        hiddenFor = null
+        firstFrameDrawn = false
+        redraw()
+    }
+
+    /**
+     * Hides the face (display `STATE_OFF`, no minute alarm, no hold) when [AodPresence] says so;
+     * returns whether it is hidden.
+     */
+    private fun hideIfNeeded(): Boolean {
+        val reason = AodPresence.hideReason(
+            plugged, WristPresence.offBodySinceElapsed, SystemClock.elapsedRealtime(),
+        ) ?: return false
+        if (hiddenFor == reason && doze.phase == AmbientDozeStateMachine.Phase.OFF) return true
+        hiddenFor = reason
+        handler.removeCallbacks(endHold)
+        releaseHoldWakeLock()
+        cancelMinuteTick()
+        doze.onHidden()
+        applyPanelState()
+        Log.i(TAG, "AOD off: ${reason.label}, display OFF until that changes")
+        return true
     }
 
     /** Puts the panel into the state the machine asks for. */
@@ -172,6 +314,7 @@ class AmbientDreamService : DreamService() {
     private fun displayState(screen: Screen): Int = when (screen) {
         Screen.DOZE -> Display.STATE_DOZE
         Screen.DOZE_SUSPEND -> Display.STATE_DOZE_SUSPEND
+        Screen.OFF -> Display.STATE_OFF
     }
 
     /**
@@ -248,5 +391,11 @@ class AmbientDreamService : DreamService() {
 
         /** Only ever delivered to us (`setPackage`), the wakeup alarm's own action. */
         const val ACTION_MINUTE_TICK = "org.circa.launcher.action.MINUTE_TICK"
+
+        /** The hold's partial wake lock, as it shows in batterystats. */
+        const val WAKE_LOCK_TAG = "circa:aod-redraw"
+
+        /** Wake lock timeout beyond the hold's cap; only a backstop, the hold releases it. */
+        const val WAKE_LOCK_MARGIN_MILLIS = 500L
     }
 }

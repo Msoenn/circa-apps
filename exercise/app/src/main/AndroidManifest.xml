@@ -22,6 +22,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- The recording's heartbeat (ExerciseService): an exact allow-while-idle alarm every 30 s with the screen off. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- Auto-detection starts the recording service from a WatchLink broadcast, i.e. from the background (privapp allowlist). -->
     <uses-permission android:name="android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND" tools:ignore="ProtectedPermissions" />
     <!-- The side button (KEYCODE_STEM_PRIMARY) reaches the focused window first: pause/resume while recording
@@ -76,6 +78,11 @@
             android:name=".data.ExerciseService"
             android:exported="false"
             android:foregroundServiceType="health|location" />
+
+        <!-- The recording's heartbeat alarm (ExerciseService); not exported, only our own PendingIntent reaches it. -->
+        <receiver
+            android:name=".data.HeartbeatReceiver"
+            android:exported="false" />
 
         <!-- WatchLink -> Gadgetbridge workout sync; caller-checked in code (system uid or same signature). -->
         <provider

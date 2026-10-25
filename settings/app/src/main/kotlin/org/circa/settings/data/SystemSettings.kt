@@ -23,6 +23,7 @@ import org.circa.settings.model.PrivacyMigration
 import org.circa.settings.model.ScramblePinPad
 import org.circa.settings.model.UsbDataMode
 import org.circa.settings.model.WifiAutoOff
+import org.circa.settings.model.WifiOffWhenLinked
 import org.circa.settings.model.LongPressAction
 import org.circa.settings.model.Profile
 import org.circa.settings.model.ProfileField
@@ -93,6 +94,8 @@ data class SettingsSnapshot(
     val autoRebootMs: Long = AutoReboot.DEFAULT_MS,
     /** Settings.Global circa_wifi_auto_off_ms (0 = off). */
     val wifiAutoOffMs: Long = WifiAutoOff.DEFAULT_MS,
+    /** Settings.Global circa_wifi_off_when_linked_ms (0 = off). */
+    val wifiOffWhenLinkedMs: Long = WifiOffWhenLinked.DEFAULT_MS,
     /** Settings.Global captive_portal_mode. */
     val internetCheck: InternetCheck = InternetCheck.DEFAULT,
     /** Settings.Global non_persistent_mac_randomization_force_enabled: only "1" is on. */
@@ -173,6 +176,7 @@ class SystemSettings(private val context: Context, private val quick: QuickSetti
             usbData = UsbDataMode.parse(global(ProfileKeys.USB_DATA)),
             autoRebootMs = AutoReboot.parse(global(AutoReboot.KEY)),
             wifiAutoOffMs = WifiAutoOff.parse(global(WifiAutoOff.KEY)),
+            wifiOffWhenLinkedMs = WifiOffWhenLinked.parse(global(WifiOffWhenLinked.KEY)),
             internetCheck = InternetCheck.parse(global(InternetCheck.KEY)),
             wifiMacRandomization = WifiMacRandomization.parse(global(WifiMacRandomization.KEY)),
             backgroundScanning = BackgroundScanning.parse(
@@ -330,6 +334,10 @@ class SystemSettings(private val context: Context, private val quick: QuickSetti
 
     /** `circa_wifi_auto_off_ms` (Settings.Global): 0 = never. */
     fun setWifiAutoOff(ms: Long): Boolean = putRaw(SettingKey(SettingsTable.GLOBAL, WifiAutoOff.KEY), ms.toString())
+
+    /** `circa_wifi_off_when_linked_ms` (Settings.Global): 0 = off, on = the default delay. */
+    fun setWifiOffWhenLinked(on: Boolean): Boolean =
+        putRaw(SettingKey(SettingsTable.GLOBAL, WifiOffWhenLinked.KEY), WifiOffWhenLinked.encode(on))
 
     /** `captive_portal_mode` (Settings.Global): 0 = off, 1 = standard. */
     fun setInternetCheck(check: InternetCheck): Boolean =

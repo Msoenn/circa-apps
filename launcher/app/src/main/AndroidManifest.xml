@@ -49,6 +49,10 @@
          `setAndAllowWhileIdle`, which is a wakeup alarm too but may be batched. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
+    <!-- The always-on face holds a partial wake lock (with a timeout) while a new frame reaches the
+         panel, so the panel returns to DOZE_SUSPEND promptly (AmbientDreamService). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Package visibility (API 30+): we must be able to see every launcher activity. This is an
          intent-signature query, not QUERY_ALL_PACKAGES. The explicit package entry is WatchLink, whose
          health ContentProvider (content://org.circa.watchlink.health) the face reads; without it

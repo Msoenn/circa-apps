@@ -39,6 +39,12 @@ object AutoDetect {
             Log.i(TAG, "auto-detect: off, sample ignored")
             return
         }
+        // A recording cut by a power-off (nothing restarts it after boot) or an auto one that lost its data: have the
+        // service close it at its last data now, instead of whenever the app is next opened.
+        if (Live.staleOnDisk(ctx)) {
+            Log.i(TAG, "auto-detect: stale session on disk, closing it")
+            ExerciseService.send(ctx, ExerciseService.ACTION_RESTORE)
+        }
         val thr = AutoParams.thresholdBpm(Live.profile(ctx), Year.now().value)
         val hit = det.onSample(s, thr, blocked = Live.isRecording(ctx))
         save(file, det)

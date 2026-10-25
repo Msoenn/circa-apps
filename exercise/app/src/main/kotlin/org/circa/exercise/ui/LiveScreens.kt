@@ -251,9 +251,9 @@ private fun PageDots(n: Int, current: Int, modifier: Modifier) {
     }
 }
 
-/** Swipe right from the live screen: Pause/Resume and End. */
+/** Swipe right from the live screen: Pause/Resume and End; an auto workout recorded without GPS also offers "Use GPS". */
 @Composable
-internal fun ControlsScreen(v: LiveView, onToggle: () -> Unit, onEnd: () -> Unit) {
+internal fun ControlsScreen(v: LiveView, onToggle: () -> Unit, onUseGps: () -> Unit = {}, onEnd: () -> Unit) {
     Box(Modifier.fillMaxSize().testTag("screen_controls"), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (v.phase == Phase.PAUSED) {
@@ -268,6 +268,10 @@ internal fun ControlsScreen(v: LiveView, onToggle: () -> Unit, onEnd: () -> Unit
                 if (v.phase == Phase.PAUSED) DiscButton(CircaSymbols.Filled.PlayArrow, "Resume", TONAL, Color.White, "btn_resume", onClick = onToggle)
                 else DiscButton(CircaSymbols.Filled.Pause, "Pause", TONAL, Color.White, "btn_pause", onClick = onToggle)
                 DiscButton(CircaSymbols.Filled.Stop, "End", RED, ON_RED, "btn_end", onClick = onEnd)
+            }
+            if (v.auto && v.canUseGps) {
+                Spacer(Modifier.height(10.dp))
+                BannerButton("Use GPS", CircaSymbols.Filled.SatelliteAlt, TONAL, Color.White, "btn_use_gps", onUseGps)
             }
             Spacer(Modifier.height(24.dp))
         }

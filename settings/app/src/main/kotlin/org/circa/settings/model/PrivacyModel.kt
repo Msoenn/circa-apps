@@ -58,6 +58,24 @@ object WifiAutoOff {
     fun summary(ms: Long): String = if (ms <= 0L) "Off" else "After ${ms / MIN_MS} min"
 }
 
+/**
+ * Settings.Global `circa_wifi_off_when_linked_ms`: turn Wi-Fi off, even when connected, once the phone has been
+ * connected this long and the screen has then been off for 2 min; unset = 10 min, 0 (or negative) = off.
+ */
+object WifiOffWhenLinked {
+    const val KEY = "circa_wifi_off_when_linked_ms"
+    const val DEFAULT_MS = 10 * 60_000L
+
+    fun parse(raw: String?): Long = raw?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: DEFAULT_MS
+
+    fun on(ms: Long): Boolean = ms > 0L
+
+    /** The toggle writes 0 or the default delay. */
+    fun encode(on: Boolean): String = if (on) DEFAULT_MS.toString() else "0"
+
+    fun secondary(ms: Long): String = if (ms <= 0L) "Wi-Fi stays on" else "After ${ms / 60_000L} min, screen off"
+}
+
 /** Settings.Global `captive_portal_mode`: 0 = off, 1 = standard. The Circa default is off, so unset reads as off. */
 enum class InternetCheck(val value: Int, val label: String, val hint: String?) {
     OFF(0, "Off", "Hotel sign-in pages won't be detected"),
