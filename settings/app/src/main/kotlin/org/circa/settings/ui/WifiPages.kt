@@ -181,7 +181,7 @@ internal fun WifiAutoOffPage(c: SettingsController) = ListPage(c, SettingsPage.W
         radioRow("wifi_auto_off_$ms", spec, WifiAutoOff.option(ms), g.wifiAutoOffMs == ms) { c.setWifiAutoOff(ms) }
     }
     toggleRow(
-        "wifi_off_when_linked", spec, "When phone connected", WifiOffWhenLinked.on(g.wifiOffWhenLinkedMs),
+        "wifi_off_when_linked", spec, "Phone linked", WifiOffWhenLinked.on(g.wifiOffWhenLinkedMs),
         CircaSymbols.Outlined.Smartphone, secondary = WifiOffWhenLinked.secondary(g.wifiOffWhenLinkedMs),
     ) { c.setWifiOffWhenLinked(it) }
 }

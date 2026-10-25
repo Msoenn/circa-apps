@@ -73,7 +73,7 @@ object WifiOffWhenLinked {
     /** The toggle writes 0 or the default delay. */
     fun encode(on: Boolean): String = if (on) DEFAULT_MS.toString() else "0"
 
-    fun secondary(ms: Long): String = if (ms <= 0L) "Wi-Fi stays on" else "After ${ms / 60_000L} min, screen off"
+    fun secondary(ms: Long): String = if (ms <= 0L) "Wi-Fi stays on" else "Wi-Fi off after ${ms / 60_000L} min"
 }
 
 /** Settings.Global `captive_portal_mode`: 0 = off, 1 = standard. The Circa default is off, so unset reads as off. */

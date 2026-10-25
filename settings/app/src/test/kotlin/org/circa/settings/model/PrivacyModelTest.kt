@@ -49,7 +49,7 @@ class PrivacyModelTest {
         assertFalse(WifiOffWhenLinked.on(0L))
         assertEquals("600000", WifiOffWhenLinked.encode(true))
         assertEquals("0", WifiOffWhenLinked.encode(false))
-        assertEquals("After 10 min, screen off", WifiOffWhenLinked.secondary(600_000L))
+        assertEquals("Wi-Fi off after 10 min", WifiOffWhenLinked.secondary(600_000L))
         assertEquals("Wi-Fi stays on", WifiOffWhenLinked.secondary(0L))
     }
 
