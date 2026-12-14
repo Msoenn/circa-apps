@@ -91,11 +91,11 @@ object Badges {
         if (same.isEmpty()) {
             out += Badge(BadgeKind.FIRST, "First ${cur.type.noun}")
         } else {
-            if (cur.type.gps && cur.distanceM >= MIN_DISTANCE_M && cur.distanceM > same.maxOf { it.distanceM })
+            if (cur.type.hasDistance && cur.distanceM >= MIN_DISTANCE_M && cur.distanceM > same.maxOf { it.distanceM })
                 out += Badge(BadgeKind.LONGEST_DISTANCE, "Longest")
             else if (cur.activeMs >= MIN_TIME_MS && cur.activeMs > same.maxOf { it.activeMs })
                 out += Badge(BadgeKind.LONGEST_TIME, "Longest time")
-            if (cur.type.gps && cur.distanceM >= PACE_MIN_DISTANCE_M) {
+            if (cur.type.hasDistance && cur.distanceM >= PACE_MIN_DISTANCE_M) {
                 val prior = same.filter { it.distanceM >= PACE_MIN_DISTANCE_M }
                 if (prior.isNotEmpty()) {
                     val faster = if (cur.type.speedNotPace) (cur.speedKmh ?: 0.0) > prior.maxOf { it.speedKmh ?: 0.0 }

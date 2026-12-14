@@ -107,21 +107,27 @@ internal fun TransformingLazyColumnItemScope.morph(spec: TransformationSpec, m: 
     m.transformedHeight(this, spec).graphicsLayer { with(spec) { applyContainerTransformation(scrollProgress) } }
 
 /**
- * Horizontal swipes: a clear rightward (or leftward) drag of a quarter of the width fires once. Observed on the Final
- * pass so scrolling children keep working (the Clock app's swipe-right-back, both directions).
+ * Horizontal swipes: a clear rightward (or leftward) drag of a quarter of the width fires once. Watched on the Initial
+ * pass: vertical drags pass through untouched (the lists keep scrolling), but once a drag is clearly horizontal it is
+ * consumed, so the row under the finger does not take it as a tap (a swipe across a list row started that activity,
+ * emulator 2026-12-14).
  */
 internal fun Modifier.swipes(onRight: () -> Unit, onLeft: () -> Unit = {}): Modifier = pointerInput(onRight, onLeft) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         var dx = 0f; var dy = 0f
         val threshold = size.width * 0.25f
+        val slop = viewConfiguration.touchSlop
+        var horizontal = false
         var fired = false
         while (true) {
-            val e = awaitPointerEvent(PointerEventPass.Final)
+            val e = awaitPointerEvent(PointerEventPass.Initial)
             val c = e.changes.firstOrNull { it.id == down.id } ?: break
             val d = c.positionChangeIgnoreConsumed()
             dx += d.x; dy += d.y
-            if (!fired && abs(dx) > threshold && abs(dx) > 2 * abs(dy)) {
+            if (!horizontal && abs(dx) > slop && abs(dx) > 2 * abs(dy)) horizontal = true
+            if (horizontal) c.consume()
+            if (horizontal && !fired && abs(dx) > threshold) {
                 fired = true
                 if (dx > 0) onRight() else onLeft()
             }

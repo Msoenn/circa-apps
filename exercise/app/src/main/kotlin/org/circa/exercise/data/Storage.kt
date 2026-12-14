@@ -76,7 +76,7 @@ class Storage internal constructor(private val root: File) {
 
     @Synchronized fun discard() { activeDir.deleteRecursively() }
 
-    fun lastType(): ActivityType? = runCatching { ActivityType.fromId(lastFile.readText().trim()) }.getOrNull()
+    fun lastType(): ActivityType? = runCatching { ActivityType.fromId(lastFile.readText().trim())?.current() }.getOrNull()
 
     /** Saved ids (those with a CSV). */
     fun ids(): List<String> = tracksDir.list()?.filter { it.endsWith(".csv") }?.map { it.removeSuffix(".csv") }

@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity(), Actions {
         when (i?.getStringExtra(EXTRA_ENTRY)) {
             ENTRY_END -> if (recording()) screen = Screen.ConfirmEnd
             ENTRY_COUNTDOWN -> {
-                val t = ActivityType.fromId(i.getStringExtra(EXTRA_TYPE))
+                val t = ActivityType.fromId(i.getStringExtra(EXTRA_TYPE))?.current()
                 if (!recording() && Live.pending.value == null) screen = if (t != null) Screen.Countdown(t) else Screen.List
             }
             ENTRY_LIST -> if (!recording() && Live.pending.value == null) screen = Screen.List
@@ -157,7 +157,8 @@ class MainActivity : ComponentActivity(), Actions {
 
     // ---- Actions ----------------------------------------------------------------------------------------------
 
-    override fun pick(type: ActivityType) {
+    override fun pick(picked: ActivityType) {
+        val type = picked.current()
         val needed = buildList {
             add(if (Build.VERSION.SDK_INT >= 36) PERM_READ_HEART_RATE else Manifest.permission.BODY_SENSORS)
             add(Manifest.permission.ACTIVITY_RECOGNITION)

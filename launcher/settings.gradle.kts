@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "aurora-launcher"
 
-include(":app")
+include(":app", ":sysstubs")

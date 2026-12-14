@@ -82,13 +82,16 @@ internal fun SummaryScreen(s: Summary, onDone: () -> Unit) {
                     Text(headline, fontSize = when { headline.length <= 18 -> 15.sp; headline.length <= 22 -> 13.sp; else -> 12.sp },
                         maxLines = 1, softWrap = false, color = Color.White,
                         modifier = Modifier.testTag("headline"))
-                    val gpsHero = s.type.gps && s.distanceM >= 10
+                    val gpsHero = s.type.hasDistance && s.distanceM >= 10
                     Text(if (gpsHero) "${Fmt.km(s.distanceM)} km" else Fmt.duration(s.activeMs), fontSize = 30.sp,
                         fontWeight = FontWeight.Light, maxLines = 1, softWrap = false, color = Color.White)
-                    Text(
-                        (if (gpsHero) Fmt.duration(s.activeMs) + "  ·  " else "") + "${s.kcal.toInt()} kcal",
-                        fontSize = 12.sp, color = DIM, maxLines = 1, softWrap = false,
-                    )
+                    // The key numbers under the hero, so the first view is not a lone number over empty space.
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.Center) {
+                        if (gpsHero) SmallStat(CircaSymbols.Filled.Timer, DIM, Fmt.duration(s.activeMs), "time", 60.dp)
+                        SmallStat(CircaSymbols.Filled.Favorite, RED, if (s.hrAvg > 0) s.hrAvg.toString() else "--", "avg bpm", 60.dp)
+                        SmallStat(CircaSymbols.Filled.LocalFireDepartment, RED, s.kcal.toInt().toString(), "kcal", 60.dp)
+                    }
                     // The headline already says the top badge ("First run!", "New longest run!"): no chip repeating it.
                     val chips = s.badges.filter { it.kind != Badges.headlineKind(s) }
                     if (chips.isNotEmpty() || s.auto) {
@@ -103,14 +106,13 @@ internal fun SummaryScreen(s: Summary, onDone: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text("Scroll for details", fontSize = 10.sp, color = DIM, maxLines = 1)
                 }
             }
             item(key = "stats_h") { ListHeader(morph(spec)) { Text("Details", maxLines = 1) } }
             val rows = buildList {
                 add("Active time" to Fmt.duration(s.activeMs))
-                if (s.type.gps) add("Distance" to "${Fmt.km(s.distanceM)} km")
-                if (s.type.gps) add(if (s.type.speedNotPace) "Avg speed" to "${Fmt.speed(s.speedKmh)} km/h" else "Avg pace" to "${Fmt.pace(s.paceSecPerKm)} /km")
+                if (s.type.hasDistance) add("Distance" to "${Fmt.km(s.distanceM)} km")
+                if (s.type.hasDistance) add(if (s.type.speedNotPace) "Avg speed" to "${Fmt.speed(s.speedKmh)} km/h" else "Avg pace" to "${Fmt.pace(s.paceSecPerKm)} /km")
                 add("Calories" to "${s.kcal.toInt()} kcal")
                 add("Avg HR" to if (s.hrAvg > 0) "${s.hrAvg} bpm" else "--")
                 add("Max HR" to if (s.hrMax > 0) "${s.hrMax} bpm" else "--")

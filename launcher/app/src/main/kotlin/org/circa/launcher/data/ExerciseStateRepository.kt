@@ -26,6 +26,21 @@ object ExerciseContract {
     const val COL_STARTED_MS = "started_ms"
 
     const val STATE_IDLE = "idle"
+    const val STATE_PAUSED = "paused"
+
+    /** What the always-on face draws while a workout runs (one row; see the exercise app's StateProvider). */
+    val AMBIENT: Uri = Uri.withAppendedPath(URI, "ambient")
+    const val COL_ACTIVE_MS = "active_ms"
+    const val COL_AT_ELAPSED = "at_elapsed"
+    const val COL_HR = "hr"
+    const val COL_ZONE = "zone"
+    const val COL_MAX_HR = "max_hr"
+
+    /** `call(AUTHORITY, METHOD_SET_AMBIENT, "1"|"0")`: the AOD shows the workout (10 s updates) or stopped. */
+    const val METHOD_SET_AMBIENT = "set_ambient"
+
+    /** True when [state] (the `state` column) is a recording or paused workout. */
+    fun isActive(state: String?): Boolean = !state.isNullOrEmpty() && state != STATE_IDLE
 }
 
 /**

@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.SystemClock
 import android.util.Log
+import org.circa.launcher.data.ExerciseContract
+import org.circa.launcher.model.WakeTarget
 
 /**
  * Stock's "return to the watch face": after the screen has been off for a while, the next wake
@@ -24,6 +26,10 @@ import android.util.Log
  * [SCREEN_OFF_RETURN_THRESHOLD_MS] and the launcher brings itself to the front on the face (page 0,
  * tray closed); less than that and whatever was on screen stays there, which is stock's "glance at
  * the watch and put it back" behaviour.
+ *
+ * **While a workout records or is paused** (the exercise app's state provider) the long-off wake lands on the
+ * workout's live screen instead ([WakeTarget]): it is `showWhenLocked`, so the heart rate is one wake away even
+ * with a PIN - no face, no bouncer.
  *
  * Bringing the activity forward from the background is a background activity launch, so the
  * launcher declares `START_ACTIVITIES_FROM_BACKGROUND` (`signature|privileged`, granted by the
@@ -43,10 +49,31 @@ object WatchFaceReturn {
      */
     private var screenOffElapsedRealtime: Long? = null
 
-    /** True when the wake at [nowElapsedRealtime] should land on the watch face. */
+    /** True when the wake at [nowElapsedRealtime] should leave the app that was on screen. */
     fun shouldReturnToFace(screenOffElapsedRealtime: Long?, nowElapsedRealtime: Long): Boolean =
-        screenOffElapsedRealtime != null &&
-            nowElapsedRealtime - screenOffElapsedRealtime >= SCREEN_OFF_RETURN_THRESHOLD_MS
+        target(screenOffElapsedRealtime, nowElapsedRealtime, workoutActive = false) != WakeTarget.STAY
+
+    /** Where the wake at [nowElapsedRealtime] lands. */
+    fun target(screenOffElapsedRealtime: Long?, nowElapsedRealtime: Long, workoutActive: Boolean): WakeTarget =
+        WakeTarget.of(
+            screenOffElapsedRealtime?.let { nowElapsedRealtime - it },
+            SCREEN_OFF_RETURN_THRESHOLD_MS,
+            workoutActive,
+        )
+
+    /** The exercise app's live screen (it resolves to the running workout). */
+    fun workoutIntent(): Intent = Intent()
+        .setClassName("org.circa.exercise", "org.circa.exercise.MainActivity")
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    /** Whether a workout records or is paused right now (the exercise app's state provider). Never throws. */
+    private fun workoutActive(context: Context): Boolean = try {
+        context.contentResolver.query(
+            ExerciseContract.CURRENT, arrayOf(ExerciseContract.COL_STATE), null, null, null,
+        )?.use { c -> c.moveToFirst() && ExerciseContract.isActive(c.getString(0)) } ?: false
+    } catch (e: Exception) {
+        false
+    }
 
     /** The HOME intent that lands the launcher on the face whatever screen it was showing. */
     fun homeIntent(context: Context): Intent = Intent(Intent.ACTION_MAIN)
@@ -68,8 +95,13 @@ object WatchFaceReturn {
                             val offAt = screenOffElapsedRealtime
                             screenOffElapsedRealtime = null
                             if (!shouldReturnToFace(offAt, SystemClock.elapsedRealtime())) return
+                            val workout = workoutActive(appContext)
+                            val to = target(offAt, SystemClock.elapsedRealtime(), workout)
                             try {
-                                appContext.startActivity(homeIntent(appContext))
+                                appContext.startActivity(
+                                    if (to == WakeTarget.WORKOUT) workoutIntent() else homeIntent(appContext),
+                                )
+                                if (to == WakeTarget.WORKOUT) Log.i(TAG, "wake -> workout")
                             } catch (e: RuntimeException) {
                                 // A refused background activity launch (no
                                 // START_ACTIVITIES_FROM_BACKGROUND) must not kill the launcher.

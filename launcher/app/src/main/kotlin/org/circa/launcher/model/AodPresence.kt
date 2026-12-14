@@ -51,6 +51,14 @@ object WristPresence {
     var offBodySinceElapsed: Long? = null
         private set
 
+    /**
+     * The last reading itself: true = on the wrist, false = off it, null = no reading yet (no sensor,
+     * or none delivered since the process started). The always-on face treats null as worn; the
+     * on-wrist trust agent ([org.circa.launcher.OnWristTrustAgent]) treats it as *not* worn (fail closed).
+     */
+    var onWrist: Boolean? = null
+        private set
+
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
     /**
@@ -59,8 +67,10 @@ object WristPresence {
      */
     fun update(offBody: Boolean, nowElapsed: Long) {
         val before = offBodySinceElapsed
+        val wasOn = onWrist
         offBodySinceElapsed = if (offBody) before ?: nowElapsed else null
-        if (offBodySinceElapsed != before) listeners.forEach { it() }
+        onWrist = !offBody
+        if (offBodySinceElapsed != before || onWrist != wasOn) listeners.forEach { it() }
     }
 
     fun addListener(listener: () -> Unit) {
@@ -74,6 +84,7 @@ object WristPresence {
     /** Back to "unknown" (tests). */
     fun reset() {
         offBodySinceElapsed = null
+        onWrist = null
         listeners.clear()
     }
 }

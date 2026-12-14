@@ -74,6 +74,8 @@ data class SettingsSnapshot(
     val accent: Accent,
     val lockWhenTakenOff: Boolean,
     val batteryPercent: Int?,
+    /** Settings.Secure circa_wrist_trust: "On-wrist unlock" (default on). */
+    val wristTrust: Boolean = true,
     /** The Exercise profile (Settings.Secure circa_profile_*). */
     val profile: Profile = Profile(),
     /** Settings.Global circa_exercise_long_press. */
@@ -164,6 +166,7 @@ class SystemSettings(private val context: Context, private val quick: QuickSetti
             batteryPercent = context.getSystemService(BatteryManager::class.java)
                 ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                 ?.takeIf { it in 0..100 },
+            wristTrust = SharedKeys.parseWristTrust(getRaw(SettingKey(SettingsTable.SECURE, SharedKeys.WRIST_TRUST))),
             profile = readProfile(),
             longPress = LongPressAction.fromRaw(getRaw(SettingKey(SettingsTable.GLOBAL, ProfileKeys.LONG_PRESS))),
             autoDetect = ProfileModel.autoDetectOn(getRaw(SettingKey(SettingsTable.SECURE, ProfileKeys.AUTO_DETECT))),
@@ -422,6 +425,10 @@ class SystemSettings(private val context: Context, private val quick: QuickSetti
         )
         true
     }.getOrDefault(false)
+
+    /** "On-wrist unlock": the launcher's trust agent observes this key. */
+    fun setWristTrust(on: Boolean): Boolean =
+        putRaw(SettingKey(SettingsTable.SECURE, SharedKeys.WRIST_TRUST), GestureModel.encode(on))
 
     /** "Lock when taken off": the launcher's off-body lock observes this key. */
     fun setLockWhenTakenOff(on: Boolean): Boolean =

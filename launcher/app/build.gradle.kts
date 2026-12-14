@@ -57,5 +57,8 @@ dependencies {
     implementation("androidx.wear.compose:compose-material3:1.7.0")
     implementation("androidx.wear.compose:compose-foundation:1.7.0")
 
+    // TrustAgentService (@SystemApi) for OnWristTrustAgent; the framework provides it at run time.
+    compileOnly(project(":sysstubs"))
+
     testImplementation("junit:junit:4.13.2")
 }

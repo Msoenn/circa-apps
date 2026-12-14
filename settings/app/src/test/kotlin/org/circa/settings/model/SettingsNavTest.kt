@@ -100,6 +100,13 @@ class SettingsNavTest {
         assertEquals(SettingsNav.ACTIONS.keys, filters)
     }
 
+    @Test fun wristTrustDefaultsOn() {
+        assertTrue(SharedKeys.parseWristTrust(null))
+        assertTrue(SharedKeys.parseWristTrust("1"))
+        assertFalse(SharedKeys.parseWristTrust(" 0"))
+        assertEquals("circa_wrist_trust", SharedKeys.WRIST_TRUST)
+    }
+
     @Test fun lockWhenTakenOffDefaultsOn() {
         assertTrue(SharedKeys.parseLockWhenTakenOff(null))
         assertTrue(SharedKeys.parseLockWhenTakenOff("1"))

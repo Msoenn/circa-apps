@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.KeyEvent
 import android.window.OnBackInvokedDispatcher
@@ -19,6 +20,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.circa.launcher.data.StepSource
+import org.circa.launcher.model.LockState
 import org.circa.launcher.ui.LauncherRoot
 
 /**
@@ -45,13 +47,53 @@ class MainActivity : ComponentActivity() {
 
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
 
+    /** True while a silent (trusted) keyguard dismissal is in flight, so it is asked for once. */
+    private var trustedDismissPending = false
+
+    /**
+     * Set by `ACTION_SCREEN_ON`, cleared by `ACTION_SCREEN_OFF` and once used: a wake whose trusted keyguard is still
+     * to be dismissed. The launcher is also resumed while the screen goes *off* (the keyguard comes up under it),
+     * so `onResume` alone must not dismiss.
+     */
+    private var wakeDismissPending = false
+
+    /**
+     * Re-reads the keyguard state. After a wake ([wakeDismissPending]) a *trusted* keyguard ("On-wrist unlock")
+     * is dismissed without the PIN, from the resumed launcher. Never on the lock event itself: the keyguard
+     * that comes up while the screen goes off must stay up, so a trust revoked in the meantime (the watch taken
+     * off) leaves the watch locked.
+     */
     private fun refreshLocked() {
-        controller.setLocked(keyguard.isKeyguardLocked)
+        val state = LockState.of(keyguard.isKeyguardLocked, keyguard.isDeviceLocked)
+        controller.setLocked(state == LockState.LOCKED)
+        if (state != LockState.TRUSTED) {
+            trustedDismissPending = false
+            if (state == LockState.UNLOCKED) wakeDismissPending = false
+            return
+        }
+        // requestDismissKeyguard needs the resumed launcher on an interactive screen.
+        val interactive = getSystemService(PowerManager::class.java)?.isInteractive == true
+        if (wakeDismissPending && inForeground && interactive && !trustedDismissPending) {
+            wakeDismissPending = false
+            trustedDismissPending = true
+            keyguard.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() { trustedDismissPending = false; refreshLocked() }
+                    override fun onDismissCancelled() { trustedDismissPending = false }
+                    override fun onDismissError() { trustedDismissPending = false }
+                },
+            )
+        }
     }
 
     /** Screen on/off and unlock events re-read the keyguard state (the listener below is the main path). */
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON -> wakeDismissPending = true
+                Intent.ACTION_SCREEN_OFF -> wakeDismissPending = false
+            }
             refreshLocked()
         }
     }

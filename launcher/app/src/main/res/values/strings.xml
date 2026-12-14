@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Circa</string>
+    <!-- Shown by the system as the reason the watch is unlocked (OnWristTrustAgent). -->
+    <string name="wrist_trust_message">On your wrist</string>
+    <string name="wrist_trust_label">On-wrist unlock</string>
 </resources>

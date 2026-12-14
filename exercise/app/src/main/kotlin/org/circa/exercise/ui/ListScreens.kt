@@ -41,13 +41,13 @@ internal fun ActivityListScreen(last: ActivityType?, onPick: (ActivityType) -> U
                 transformation = SurfaceTransformation(spec),
                 icon = { IconDisc(CircaSymbols.Filled.MoreHoriz, DIM) },
                 label = { Text("More", maxLines = 1, softWrap = false) },
-                secondaryLabel = { Text("Swim, Yoga, HIIT…", maxLines = 1, softWrap = false, overflow = TextOverflow.Clip) },
+                secondaryLabel = { Text("Treadmill, Swim…", maxLines = 1, softWrap = false, overflow = TextOverflow.Clip) },
             )
         }
     }
 }
 
-/** Behind "More": Indoor run, Swim, Yoga, HIIT, Elliptical, Rowing. */
+/** Behind "More": Treadmill, Swim, Yoga, HIIT, Elliptical, Rowing. */
 @Composable
 internal fun MoreScreen(onPick: (ActivityType) -> Unit) {
     CurvedList(modifier = Modifier.testTag("screen_more")) { spec ->

@@ -29,7 +29,36 @@ object Batching {
         return if (ageMs < 0 || ageMs > MAX_CATCHUP_MS) nowWallMs else nowWallMs - ageMs
     }
 
-    /** The heartbeat interval for a heart-rate sensor with this FIFO (events) and wake-up flag. */
-    fun heartbeatMs(hrFifoMaxEvents: Int?, hrWakeUp: Boolean): Long =
-        if (hrFifoMaxEvents == null || hrWakeUp || hrFifoMaxEvents >= LATENCY_MS / 1000) LATENCY_MS else SHORT_HEARTBEAT_MS
+    /**
+     * Sensor max report latency while the launcher's always-on face shows the workout ("glance"): the AOD heart rate
+     * is at most this old plus one catch-up. GNSS stays at [LATENCY_MS] (the AOD shows no distance).
+     */
+    const val GLANCE_LATENCY_MS = 10_000L
+
+    /** How readings are delivered: at once (someone looks), every 10 s (the AOD shows the workout), or batched. */
+    enum class Delivery { LIVE, GLANCE, BATCHED }
+
+    fun delivery(looking: Boolean, ambientGlance: Boolean): Delivery = when {
+        looking -> Delivery.LIVE
+        ambientGlance -> Delivery.GLANCE
+        else -> Delivery.BATCHED
+    }
+
+    /** The sensors' max report latency for [d]. */
+    fun sensorLatencyMs(d: Delivery): Long = when (d) {
+        Delivery.LIVE -> 0L
+        Delivery.GLANCE -> GLANCE_LATENCY_MS
+        Delivery.BATCHED -> LATENCY_MS
+    }
+
+    /**
+     * The heartbeat interval for a heart-rate sensor with this FIFO (events) and wake-up flag. In [Delivery.GLANCE] a
+     * wake-up HR sensor wakes the CPU with its own 10 s batches (each one triggers a catch-up), so the heartbeat stays
+     * as it is; without a wake-up sensor the heartbeat itself runs every [GLANCE_LATENCY_MS] (an allow-while-idle
+     * alarm, rate-limited in deep doze - the logged fallback).
+     */
+    fun heartbeatMs(hrFifoMaxEvents: Int?, hrWakeUp: Boolean, d: Delivery = Delivery.BATCHED): Long {
+        val batched = if (hrFifoMaxEvents == null || hrWakeUp || hrFifoMaxEvents >= LATENCY_MS / 1000) LATENCY_MS else SHORT_HEARTBEAT_MS
+        return if (d == Delivery.GLANCE && !hrWakeUp) minOf(batched, GLANCE_LATENCY_MS) else batched
+    }
 }

@@ -536,6 +536,12 @@ private fun SecurityPage(c: SettingsController) = ListPage(c, SettingsPage.SECUR
         secondary = LockWhenTakenOffRow.secondary(s.deviceSecure, on),
         enabled = LockWhenTakenOffRow.enabled(s.deviceSecure),
     ) { c.setLockWhenTakenOff(it) }
+    toggleRow(
+        "wrist_trust", spec, "On-wrist unlock",
+        LockWhenTakenOffRow.checked(s.deviceSecure, s.wristTrust), CircaSymbols.Outlined.Watch,
+        secondary = LockWhenTakenOffRow.secondary(s.deviceSecure, s.wristTrust),
+        enabled = LockWhenTakenOffRow.enabled(s.deviceSecure),
+    ) { c.setWristTrust(it) }
     navRow(
         "auto_reboot", spec, "Auto restart", CircaSymbols.Outlined.RestartAlt,
         secondary = AutoReboot.secondary(s.deviceSecure, s.autoRebootMs),

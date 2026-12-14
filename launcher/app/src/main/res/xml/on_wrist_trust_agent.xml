@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- OnWristTrustAgent's metadata (TrustAgentService.TRUST_AGENT_META_DATA). No settings activity: the
+     switch is Circa Settings > Security > On-wrist unlock (Settings.Secure circa_wrist_trust). -->
+<trust-agent xmlns:android="http://schemas.android.com/apk/res/android" />

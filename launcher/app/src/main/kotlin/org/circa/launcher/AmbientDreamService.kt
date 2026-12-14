@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.BatteryManager
@@ -18,7 +19,9 @@ import android.service.dreams.DreamService
 import android.text.format.DateFormat
 import android.util.Log
 import android.view.Display
+import org.circa.launcher.data.ExerciseContract
 import org.circa.launcher.model.AmbientDozeStateMachine
+import org.circa.launcher.model.AmbientWorkout
 import org.circa.launcher.model.AmbientDozeStateMachine.CommitAction
 import org.circa.launcher.model.AmbientDozeStateMachine.Screen
 import org.circa.launcher.model.AodBrightness
@@ -44,6 +47,11 @@ import org.circa.launcher.model.WristPresence
  * While the watch is charging, or has been off the wrist for a while ([AodPresence]), the face is not
  * shown: the dream stays the doze component but asks for `Display.STATE_OFF` and stops its minute
  * alarm, like stock Wear. It is shown again as soon as the watch is unplugged or back on the wrist.
+ *
+ * While a workout records, the face is the workout's glance ([AmbientFaceView.setWorkout]): the dream reads the
+ * exercise app's `/ambient` row, tells the exercise service it is showing it (`set_ambient`, so the service delivers
+ * every 10 s instead of 30 s) and redraws whenever the service notifies a new batch, plus the minute tick. It says
+ * `set_ambient 0` when the face goes away (dream stopped, off the wrist, charging) or the workout ends.
  *
  * The minute update is an exact **wakeup** alarm for the next whole minute, as AOSP's `DozeUi`
  * schedules it: the platform's own `ACTION_TIME_TICK` is an `ELAPSED_REALTIME` (non-wakeup) alarm
@@ -98,6 +106,23 @@ class AmbientDreamService : DreamService() {
      * suspend again.
      */
     private val endHold = Runnable { finishHold("cap") }
+
+    /** The running workout the face shows, or null for the time-only face. */
+    private var workout: AmbientWorkout? = null
+
+    /** Whether we told the exercise service the face shows its workout. */
+    private var ambientAsked = false
+    private var workoutObserving = false
+
+    /** The exercise app's state changed (start/pause/end) or a glance batch arrived: re-read and redraw. */
+    private val workoutObserver = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+            if (!workoutObserving) return
+            workout = readWorkout()
+            syncAmbient()
+            redraw()
+        }
+    }
 
     /** Wrist state changes from [WakeGestures] (via [WristPresence]). */
     private val wristListener: () -> Unit = { updatePresence("wrist") }
@@ -184,8 +209,12 @@ class AmbientDreamService : DreamService() {
                 Context.RECEIVER_EXPORTED,
             )
             WristPresence.addListener(wristListener)
+            workoutObserving = true
+            runCatching { contentResolver.registerContentObserver(ExerciseContract.URI, true, workoutObserver) }
+            workout = readWorkout()
         }
         redraw()
+        syncAmbient()
     }
 
     override fun onDreamingStopped() {
@@ -196,7 +225,11 @@ class AmbientDreamService : DreamService() {
         if (dozing) {
             runCatching { unregisterReceiver(powerReceiver) }
             WristPresence.removeListener(wristListener)
+            workoutObserving = false
+            runCatching { contentResolver.unregisterContentObserver(workoutObserver) }
         }
+        workout = null
+        syncAmbient()
         hiddenFor = null
         doze.onStopped()
         callHidden("stopDozing")
@@ -213,6 +246,7 @@ class AmbientDreamService : DreamService() {
     private fun redraw() {
         if (dozing && hideIfNeeded()) return
         val now = System.currentTimeMillis()
+        face.setWorkout(workout, SystemClock.elapsedRealtime())
         face.setFace(
             nowMillis = now,
             is24Hour = DateFormat.is24HourFormat(this),
@@ -281,12 +315,13 @@ class AmbientDreamService : DreamService() {
      */
     private fun updatePresence(source: String) {
         if (!dozing) return
-        if (hideIfNeeded()) return
+        if (hideIfNeeded()) { syncAmbient(); return }
         if (hiddenFor == null) return
         Log.i(TAG, "AOD back on ($source): no longer ${hiddenFor?.label}")
         hiddenFor = null
         firstFrameDrawn = false
         redraw()
+        syncAmbient()
     }
 
     /**
@@ -306,6 +341,43 @@ class AmbientDreamService : DreamService() {
         applyPanelState()
         Log.i(TAG, "AOD off: ${reason.label}, display OFF until that changes")
         return true
+    }
+
+    /** The exercise app's `/ambient` row, or null when nothing records (or the app is missing). Never throws. */
+    private fun readWorkout(): AmbientWorkout? = try {
+        contentResolver.query(ExerciseContract.AMBIENT, null, null, null, null)?.use { c ->
+            if (!c.moveToFirst()) return@use null
+            fun col(name: String) = c.getColumnIndex(name)
+            val state = c.getString(col(ExerciseContract.COL_STATE))
+            if (!ExerciseContract.isActive(state)) return@use null
+            val hrCol = col(ExerciseContract.COL_HR)
+            AmbientWorkout(
+                activity = c.getString(col(ExerciseContract.COL_ACTIVITY)) ?: "",
+                paused = state == ExerciseContract.STATE_PAUSED,
+                activeMs = c.getLong(col(ExerciseContract.COL_ACTIVE_MS)),
+                atElapsed = c.getLong(col(ExerciseContract.COL_AT_ELAPSED)),
+                hr = if (hrCol < 0 || c.isNull(hrCol)) null else c.getInt(hrCol),
+                zone = c.getInt(col(ExerciseContract.COL_ZONE)),
+                maxHr = c.getInt(col(ExerciseContract.COL_MAX_HR)),
+            )
+        }
+    } catch (e: Exception) {
+        Log.d(TAG, "exercise /ambient not readable: $e")
+        null
+    }
+
+    /**
+     * Tells the exercise service whether the face shows its workout right now (dozing, face not hidden, a workout
+     * running), so it delivers every 10 s only then. Best effort; the service also drops it when the screen turns on.
+     */
+    private fun syncAmbient() {
+        val want = dozing && workoutObserving && hiddenFor == null && workout != null
+        if (want == ambientAsked) return
+        ambientAsked = want
+        runCatching {
+            contentResolver.call(ExerciseContract.AUTHORITY, ExerciseContract.METHOD_SET_AMBIENT, if (want) "1" else "0", null)
+        }.onFailure { Log.d(TAG, "set_ambient failed: $it") }
+        Log.i(TAG, "workout glance ${if (want) "on" else "off"}")
     }
 
     /** Puts the panel into the state the machine asks for. */

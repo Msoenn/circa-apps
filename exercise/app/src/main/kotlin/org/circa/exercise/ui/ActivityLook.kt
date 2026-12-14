@@ -14,6 +14,7 @@ internal fun ActivityType.icon(): ImageVector = when (this) {
     HIKE -> CircaSymbols.Filled.Hiking
     STRENGTH -> CircaSymbols.Filled.FitnessCenter
     OTHER -> CircaSymbols.Filled.Timer // time + HR only; the dumbbell glyphs read as Strength
+    TREADMILL -> CircaSymbols.Filled.Elevation // no treadmill glyph in Material Symbols; an incline reads as one
     INDOOR_RUN -> CircaSymbols.Filled.Sprint
     SWIM -> CircaSymbols.Filled.Pool
     YOGA -> CircaSymbols.Filled.SelfImprovement
@@ -24,7 +25,7 @@ internal fun ActivityType.icon(): ImageVector = when (this) {
 
 internal fun ActivityType.color(): Color = when (this) {
     RUN, INDOOR_RUN -> Color(0xFF81C995)
-    WALK, SWIM, ROWING -> Color(0xFF8AB4F8)
+    WALK, TREADMILL, SWIM, ROWING -> Color(0xFF8AB4F8)
     BIKE, ELLIPTICAL -> Color(0xFFFDD663)
     HIKE, YOGA -> Color(0xFFC58AF9)
     STRENGTH, HIIT -> Color(0xFFF28B82)

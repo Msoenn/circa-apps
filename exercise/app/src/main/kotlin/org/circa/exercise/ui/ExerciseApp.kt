@@ -5,9 +5,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.wear.compose.material3.AppScaffold
 import org.circa.exercise.data.Live
@@ -43,17 +40,15 @@ interface Actions {
 fun ExerciseApp(screen: Screen, last: ActivityType?, a: Actions) {
     val view by Live.view.collectAsState()
     val pending by Live.pending.collectAsState()
-    // A new workout starts on the first page (the index used to carry over: Bike on distance -> Strength opened
-    // on calories, emulator 2026-10-04).
-    var page by remember(view?.startMs) { mutableIntStateOf(0) }
+    val workout = screen == Screen.Live || screen == Screen.Controls
     AppScaffold(timeText = {}, modifier = Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().swipes(onRight = { a.back() }, onLeft = { if (screen == Screen.Controls) a.go(Screen.Live) })) {
+        // A recording's two pages are a real pager (WorkoutScreen); the other screens take swipe right as BACK.
+        Box(Modifier.fillMaxSize().then(if (workout) Modifier else Modifier.swipes(onRight = { a.back() }))) {
             when (screen) {
                 Screen.List -> ActivityListScreen(last, a::pick) { a.go(Screen.More) }
                 Screen.More -> MoreScreen(a::pick)
                 is Screen.Countdown -> CountdownScreen(screen.type, onGo = { a.pick(screen.type) }, onCancel = { a.go(Screen.List) })
-                Screen.Live -> view?.let { LiveScreen(it, page, { p -> page = p }, a::keepAuto, a::discardAuto) }
-                Screen.Controls -> view?.let { ControlsScreen(it, a::toggle, a::useGps) { a.go(Screen.ConfirmEnd) } }
+                Screen.Live, Screen.Controls -> view?.let { WorkoutScreen(it, controls = screen == Screen.Controls, a) }
                 Screen.ConfirmEnd -> ConfirmEndScreen(onSave = a::save, onDiscard = { a.go(Screen.ConfirmDiscard) })
                 Screen.ConfirmDiscard -> ConfirmDiscardScreen(onKeep = { a.go(Screen.ConfirmEnd) }, onDiscard = a::discard)
                 Screen.Summary -> pending?.let { SummaryScreen(it, a::done) }

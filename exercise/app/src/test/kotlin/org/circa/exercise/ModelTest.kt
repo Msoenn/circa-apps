@@ -343,3 +343,78 @@ class StateCallerPolicyTest {
         assertFalse(StateCallerPolicy.allowed(listOf("org.circa.fake"), listOf(false), "org.circa.exercise"))
     }
 }
+
+/** Treadmill (replaced Indoor run, 2026-12): list, legacy id, distance from steps with the cadence step length. */
+class TreadmillTest {
+    // ---- Treadmill (replaced Indoor run, 2026-12) --------------------------------------------------------------
+
+    @Test fun treadmillReplacesIndoorRunInTheListButIndoorRunStillLoads() {
+        assertTrue(ActivityType.TREADMILL in ActivityType.MORE)
+        assertFalse(ActivityType.INDOOR_RUN in ActivityType.MORE || ActivityType.INDOOR_RUN in ActivityType.MAIN)
+        assertEquals(ActivityType.INDOOR_RUN, ActivityType.fromId("indoor_run"))
+        assertEquals(ActivityType.TREADMILL, ActivityType.fromId("treadmill"))
+        // A stale last_type of indoor_run shows Treadmill as "Last used", once.
+        val rows = ActivityType.listOrder(ActivityType.INDOOR_RUN)
+        assertEquals(ActivityType.TREADMILL, rows.first())
+        assertEquals(1, rows.count { it == ActivityType.TREADMILL })
+        assertFalse(ActivityType.INDOOR_RUN in rows)
+        assertEquals(ActivityType.TREADMILL, ActivityType.INDOOR_RUN.current())
+        assertEquals(ActivityType.RUN, ActivityType.RUN.current())
+        val t = ActivityType.TREADMILL
+        assertFalse(t.gps); assertTrue(t.stepDistance); assertTrue(t.hasDistance)
+        assertEquals("WALKING", t.gbName); assertEquals(5.0, t.met, 0.0)
+        assertFalse(ActivityType.STRENGTH.hasDistance)
+    }
+
+    @Test fun treadmillHasADistancePage() {
+        assertTrue(org.circa.exercise.ui.LivePage.DISTANCE in org.circa.exercise.ui.pagesFor(ActivityType.TREADMILL))
+        assertFalse(org.circa.exercise.ui.LivePage.DISTANCE in org.circa.exercise.ui.pagesFor(ActivityType.STRENGTH))
+    }
+
+    @Test fun stepLengthFollowsTheCadence() {
+        val walkBase = Geo.strideM(180, ActivityType.TREADMILL) // 0.415 x 1.80
+        assertEquals(1.80 * 0.415, walkBase, 1e-9)
+        assertEquals(1.80 * 0.415, Geo.cadenceStrideM(walkBase, ActivityType.TREADMILL, 110.0), 1e-9)
+        assertEquals(1.80 * 0.415, Geo.cadenceStrideM(walkBase, ActivityType.TREADMILL, 140.0), 1e-9)
+        assertEquals(1.80 * 0.65, Geo.cadenceStrideM(walkBase, ActivityType.TREADMILL, 141.0), 1e-9)
+        // A RUN base (0.65 x height) recovers the same height.
+        val runBase = Geo.strideM(180, ActivityType.RUN)
+        assertEquals(1.80 * 0.415, Geo.cadenceStrideM(runBase, ActivityType.RUN, 100.0), 1e-9)
+        assertEquals(1.80 * 0.65, Geo.cadenceStrideM(runBase, ActivityType.RUN, 165.0), 1e-9)
+    }
+
+    /** Feeds the step counter once a second at [spm] steps/min for [seconds] s, from [fromS] s after the start. */
+    private fun steps(w: Workout, counter: LongArray, spm: Int, fromS: Int, seconds: Int) {
+        for (i in 1..seconds) {
+            val t = 1_000_000L + (fromS + i) * 1000L
+            counter[0] += spm / 60L
+            w.onStepCounter(counter[0], t)
+        }
+    }
+
+    @Test fun treadmillDistanceComesFromStepsWithTheCadenceStepLength() {
+        val w = Workout(ActivityType.TREADMILL, 1_000_000L, 190, 30, 70.0, Sex.MALE)
+        w.strideM = Geo.strideM(180, ActivityType.TREADMILL)
+        val c = longArrayOf(5000L)
+        w.onStepCounter(c[0], 1_000_000L) // baseline
+        steps(w, c, 120, 0, 120)          // 2 min walking at 120 steps/min = 240 steps
+        assertEquals(240L, w.steps)
+        assertEquals(240 * 1.80 * 0.415, w.distanceM, 1e-6)
+        val walked = w.distanceM
+        steps(w, c, 180, 120, 120)        // 2 min running at 180 steps/min = 360 steps
+        assertEquals(600L, w.steps)
+        val ran = w.distanceM - walked
+        // The first ~20 s after the change still average under 140 steps/min; after that the running length.
+        assertTrue("ran $ran", ran > 360 * 1.80 * 0.415 + 0.8 * 360 * 1.80 * (0.65 - 0.415))
+        assertTrue("ran $ran", ran <= 360 * 1.80 * 0.65 + 1e-6)
+    }
+
+    @Test fun strengthHasNoStepDistance() {
+        val w = Workout(ActivityType.STRENGTH, 1_000_000L, 190, 30, 70.0, Sex.MALE)
+        val c = longArrayOf(100L)
+        w.onStepCounter(c[0], 1_000_000L)
+        steps(w, c, 120, 0, 60)
+        assertEquals(120L, w.steps)
+        assertEquals(0.0, w.distanceM, 0.0)
+    }
+}

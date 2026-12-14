@@ -100,6 +100,7 @@ class SettingsController(context: Context, private val finish: () -> Unit) {
     fun setTouchVibration(on: Boolean) = change { setTouchVibration(on) }
     fun setLockAfter(ms: Long) = change { setLockAfter(ms) }
     fun setLockWhenTakenOff(on: Boolean) = change { setLockWhenTakenOff(on) }
+    fun setWristTrust(on: Boolean) = change { setWristTrust(on) }
     fun setBatterySaverTo(on: Boolean) = change { quickSettings.setBatterySaver(on) }
     fun setProfileValue(field: ProfileField, value: Double) = change { setProfileValue(field, value) }
     fun setMaxHrAuto() = change { setMaxHrAuto() }

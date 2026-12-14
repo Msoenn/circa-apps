@@ -115,6 +115,21 @@ object Geo {
         return h * if (type == ActivityType.RUN || type == ActivityType.INDOOR_RUN) RUN_STRIDE else WALK_STRIDE
     }
 
+    /**
+     * Step length for one stretch of steps of a step-distance recording, chosen from its cadence: above
+     * [RUN_CADENCE_SPM] steps/min the running length (0.65 x height), else the walking one (0.415 x height).
+     * [baseStrideM] is [strideM] for [type] (it carries the profile height).
+     */
+    fun cadenceStrideM(baseStrideM: Double, type: ActivityType, stepsPerMin: Double): Double {
+        val heightM = baseStrideM / baseRatio(type)
+        return heightM * if (stepsPerMin > RUN_CADENCE_SPM) RUN_STRIDE else WALK_STRIDE
+    }
+
+    private fun baseRatio(type: ActivityType) =
+        if (type == ActivityType.RUN || type == ActivityType.INDOOR_RUN) RUN_STRIDE else WALK_STRIDE
+
+    /** Steps per minute above which a step-distance stretch counts as running. */
+    const val RUN_CADENCE_SPM = 140.0
     const val DEFAULT_HEIGHT_CM = 170
     private const val WALK_STRIDE = 0.415
     private const val RUN_STRIDE = 0.65

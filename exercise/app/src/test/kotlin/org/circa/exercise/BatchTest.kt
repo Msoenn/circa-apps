@@ -217,6 +217,22 @@ class BatchTest {
         assertEquals(15_000L, Batching.heartbeatMs(0, false))
         assertEquals(15_000L, Batching.heartbeatMs(29, false))
     }
+
+    @Test fun ambientGlanceDeliversEveryTenSeconds() {
+        val g = Batching.Delivery.GLANCE
+        assertEquals(Batching.Delivery.LIVE, Batching.delivery(looking = true, ambientGlance = true))
+        assertEquals(g, Batching.delivery(looking = false, ambientGlance = true))
+        assertEquals(Batching.Delivery.BATCHED, Batching.delivery(looking = false, ambientGlance = false))
+        assertEquals(0L, Batching.sensorLatencyMs(Batching.Delivery.LIVE))
+        assertEquals(10_000L, Batching.sensorLatencyMs(g))
+        assertEquals(30_000L, Batching.sensorLatencyMs(Batching.Delivery.BATCHED))
+        // A wake-up HR sensor's own 10 s batches wake the CPU: the heartbeat stays the backstop.
+        assertEquals(30_000L, Batching.heartbeatMs(300, true, g))
+        // Otherwise the alarm carries the 10 s updates (the logged fallback).
+        assertEquals(10_000L, Batching.heartbeatMs(300, false, g))
+        assertEquals(10_000L, Batching.heartbeatMs(0, false, g))
+        assertEquals(10_000L, Batching.heartbeatMs(null, false, g))
+    }
 }
 
 /** The auto walk that "keeps logging forever" (2026-10-25): it must end when the walking stops. */

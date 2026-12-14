@@ -104,6 +104,13 @@
         android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- "On-wrist unlock" (OnWristTrustAgent): TrustManagerService only binds agents of packages that
+         hold this (signature|privileged; the platform signature grants it, privapp-permissions-circa.xml
+         lists it too). -->
+    <uses-permission
+        android:name="android.permission.PROVIDE_TRUST_AGENT"
+        tools:ignore="ProtectedPermissions" />
+
     <application
         android:name=".AuroraApp"
         android:allowBackup="false"
@@ -183,6 +190,22 @@
                 <action android:name="android.service.dreams.DreamService" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+        </service>
+
+        <!-- "On-wrist unlock": the on-body trust agent (OnWristTrustAgent, model/WristTrust.kt). Only the
+             system (BIND_TRUST_AGENT, signature) can bind it. Enabled by TrustManagerService itself as a new
+             system agent; config_defaultTrustAgent must stay empty for that. -->
+        <service
+            android:name=".OnWristTrustAgent"
+            android:exported="true"
+            android:label="@string/wrist_trust_label"
+            android:permission="android.permission.BIND_TRUST_AGENT">
+            <intent-filter>
+                <action android:name="android.service.trust.TrustAgentService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.trust.trustagent"
+                android:resource="@xml/on_wrist_trust_agent" />
         </service>
 
     </application>

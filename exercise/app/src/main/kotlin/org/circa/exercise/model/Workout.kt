@@ -134,8 +134,28 @@ class Workout(
         gps = true; anchor = null; jumpFix = null
     }
 
-    /** Distance comes from steps: a GPS activity recorded without GPS. */
-    private val stepDistance: Boolean get() = type.gps && !gps
+    /** Distance comes from steps: an indoor step-distance activity (Treadmill), or a GPS activity recorded without GPS. */
+    private val stepDistance: Boolean get() = type.stepDistance || (type.gps && !gps)
+
+    /** Recent step deltas (time, steps) for the cadence that picks the step length ([Geo.cadenceStrideM]). */
+    private val stepWindow = ArrayDeque<LongArray>()
+    private var stepWindowFrom = -1L
+
+    /**
+     * Metres for [delta] steps counted at [now]. An indoor step-distance activity (Treadmill: walking or running)
+     * takes the step length from the cadence of the last minute; a GPS activity recorded without GPS (an auto walk
+     * or run, whose type already says which) keeps its type's [strideM].
+     */
+    private fun stepMetres(delta: Long, now: Long): Double {
+        if (!type.stepDistance) return delta * strideM
+        stepWindow.addLast(longArrayOf(now, delta))
+        while (stepWindow.isNotEmpty() && stepWindow.first()[0] <= now - CADENCE_WINDOW_MS) stepWindow.removeFirst()
+        if (stepWindowFrom < 0) stepWindowFrom = startMs
+        // A young window (the first minute) is measured over the time it really covers, at least 20 s.
+        val span = (now - stepWindowFrom).coerceIn(CADENCE_MIN_SPAN_MS, CADENCE_WINDOW_MS)
+        val spm = stepWindow.sumOf { it[1] } * 60_000.0 / span
+        return delta * Geo.cadenceStrideM(strideM, type, spm)
+    }
 
     private fun addDistance(d: Double, now: Long) {
         distanceM += d
@@ -265,7 +285,7 @@ class Workout(
         if (last == null || value < last || phase != Phase.RECORDING) return
         steps += value - last
         rowSteps += value - last
-        if (stepDistance) addDistance((value - last) * strideM, now)
+        if (stepDistance) addDistance(stepMetres(value - last, now), now)
     }
 
     /**
@@ -392,6 +412,9 @@ class Workout(
         const val MAX_TICK_MS = 5_000L
         const val ZONE_HOLD_MS = 5_000L
         const val PACE_WINDOW_MS = 30_000L
+        /** Cadence window for the step length of step-distance recordings. */
+        const val CADENCE_WINDOW_MS = 60_000L
+        const val CADENCE_MIN_SPAN_MS = 20_000L
 
         fun fromJson(o: JSONObject): Workout {
             val w = Workout(

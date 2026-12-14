@@ -29,6 +29,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.wear.compose.foundation.pager.HorizontalPager
+import androidx.wear.compose.foundation.pager.VerticalPager
+import androidx.wear.compose.foundation.pager.rememberPagerState
+import androidx.wear.compose.material3.HorizontalPageIndicator
+import androidx.wear.compose.material3.VerticalPageIndicator
+import androidx.wear.compose.material3.ScreenScaffold
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -44,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,42 +74,49 @@ import kotlin.math.sin
 internal enum class LivePage { TIME, HR, DISTANCE, CALORIES }
 
 internal fun pagesFor(t: ActivityType): List<LivePage> =
-    if (t.gps) LivePage.entries else listOf(LivePage.TIME, LivePage.HR, LivePage.CALORIES)
+    if (t.hasDistance) LivePage.entries else listOf(LivePage.TIME, LivePage.HR, LivePage.CALORIES)
 
 private const val ARC_START = 135f
 private const val ARC_SWEEP = 270f
 
 /**
  * Outer ring: fills with the HR (zone scale) in the current zone colour (grey while paused). Inner thin ring: the five
- * zone bands, dimmed, with a white marker at the current HR - always on.
+ * zone bands in their own colours (the current one wider), with a marker at the current HR in the current zone colour -
+ * always on. Both rings sit [RING_INSET] in from the edge, which leaves the rim free for the page indicators.
  */
 @Composable
 internal fun ZoneRings(v: LiveView) {
     Canvas(Modifier.fillMaxSize()) {
-        val outerW = 7.dp.toPx(); val innerW = 4.dp.toPx()
+        val outerW = 7.dp.toPx(); val innerW = 3.dp.toPx()
         val c = Offset(size.width / 2, size.height / 2)
-        val rOuter = size.minDimension / 2 - 4.dp.toPx() - outerW / 2
-        val rInner = rOuter - outerW / 2 - 4.dp.toPx() - innerW / 2
+        val rOuter = size.minDimension / 2 - RING_INSET.toPx() - outerW / 2
+        val rInner = rOuter - outerW / 2 - 5.dp.toPx() - innerW / 2
         fun arc(r: Float, start: Float, sweep: Float, color: Color, w: Float, round: Boolean = true) = drawArc(
             color, start, sweep, false, Offset(c.x - r, c.y - r), Size(2 * r, 2 * r),
             style = Stroke(w, cap = if (round) StrokeCap.Round else StrokeCap.Butt),
         )
         arc(rOuter, ARC_START, ARC_SWEEP, TRACK, outerW)
         val scale = v.hrScale
-        if (scale > 0f) {
-            val col = if (v.phase == Phase.PAUSED) Color(0xFF5F6368) else ZONE_COLORS[(v.zone - 1).coerceIn(0, 4)]
-            arc(rOuter, ARC_START, ARC_SWEEP * scale, col, outerW)
-        }
+        val paused = v.phase == Phase.PAUSED
+        val zoneCol = if (v.zone > 0) ZONE_COLORS[(v.zone - 1).coerceIn(0, 4)] else Color.White
+        if (scale > 0f) arc(rOuter, ARC_START, ARC_SWEEP * scale, if (paused) PAUSED_GREY else zoneCol, outerW)
         val band = ARC_SWEEP / Zones.COUNT
-        for (i in 0 until Zones.COUNT) arc(rInner, ARC_START + i * band + 1.2f, band - 2.4f, ZONE_COLORS[i].copy(alpha = 0.55f), innerW, round = false)
+        for (i in 0 until Zones.COUNT) {
+            val current = i == v.zone - 1
+            // Solid colours (a translucent or darkened band over black turns olive/brown); the current zone wider.
+            arc(rInner, ARC_START + i * band + 1.5f, band - 3f, ZONE_COLORS[i], if (current) innerW * 1.7f else innerW, round = false)
+        }
         if (v.hr != null) {
             val a = Math.toRadians((ARC_START + ARC_SWEEP * scale).toDouble())
             val p = Offset(c.x + rInner * cos(a).toFloat(), c.y + rInner * sin(a).toFloat())
             drawCircle(Color.Black, 7.dp.toPx(), p)
-            drawCircle(Color.White, 5.dp.toPx(), p)
+            drawCircle(if (paused) PAUSED_GREY else zoneCol, 5.dp.toPx(), p)
         }
     }
 }
+
+private val RING_INSET = 11.dp
+private val PAUSED_GREY = Color(0xFF5F6368)
 
 @Composable
 private fun GpsIcon(state: GpsState, modifier: Modifier) {
@@ -114,101 +131,133 @@ private fun GpsIcon(state: GpsState, modifier: Modifier) {
 }
 
 @Composable
-private fun BigStat(value: String, label: String, size: TextUnit = 40.sp) {
+private fun BigStat(value: String, label: String?, size: TextUnit = 40.sp) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, fontSize = if (value.length > 5) (size.value * 0.85f).sp else size, fontWeight = FontWeight.Light,
             maxLines = 1, softWrap = false, color = Color.White, modifier = Modifier.testTag("big_stat"))
-        Text(label, fontSize = 11.sp, color = DIM, maxLines = 1, softWrap = false)
+        if (label != null) Text(label, fontSize = 11.sp, color = DIM, maxLines = 1, softWrap = false)
     }
 }
 
 @Composable
-private fun SmallStat(icon: ImageVector?, iconTint: Color, value: String, label: String) {
-    Column(Modifier.width(72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+internal fun SmallStat(icon: ImageVector?, iconTint: Color, value: String, label: String, width: Dp = 76.dp) {
+    Column(Modifier.width(width), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (icon != null) Icon(icon, null, tint = iconTint, modifier = Modifier.size(14.dp))
+            if (icon != null) {
+                Icon(icon, null, tint = iconTint, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(3.dp))
+            }
             Text(value, fontSize = 17.sp, maxLines = 1, softWrap = false, color = Color.White)
         }
         Text(label, fontSize = 10.sp, color = DIM, maxLines = 1, softWrap = false)
     }
 }
 
-/** The live screen: one big stat per crown page inside the two zone rings. */
+/**
+ * A recording: the controls page on the left and the live metrics on the right of a two-page horizontal pager (the
+ * stock Wear exercise layout: swipe right on the metrics = controls, swipe left on the controls = metrics; BACK goes
+ * the same way, MainActivity.back). The zone rings sit behind both pages, so the controls read as the same workout.
+ */
 @Composable
-internal fun LiveScreen(v: LiveView, page: Int, onPage: (Int) -> Unit, onKeepAuto: () -> Unit = {}, onDiscardAuto: () -> Unit = {}) {
-    val pages = pagesFor(v.type)
-    val p = pages[page.coerceIn(0, pages.size - 1)]
-    val searching = v.gps == GpsState.SEARCHING
-    val focus = remember { FocusRequester() }
-    var acc by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Box(
-        Modifier.fillMaxSize().testTag("screen_live")
-            .onRotaryScrollEvent { e ->
-                acc += e.verticalScrollPixels
-                val step = 60f
-                if (acc > step) { acc = 0f; onPage((page + 1).coerceAtMost(pages.size - 1)) }
-                else if (acc < -step) { acc = 0f; onPage((page - 1).coerceAtLeast(0)) }
-                true
-            }
-            .focusRequester(focus).focusable(),
-        contentAlignment = Alignment.Center,
-    ) {
+internal fun WorkoutScreen(v: LiveView, controls: Boolean, a: Actions) {
+    val h = rememberPagerState(initialPage = if (controls) 0 else 1) { 2 }
+    val wantControls by rememberUpdatedState(controls)
+    // BACK (or an action) changed the screen: follow it.
+    LaunchedEffect(controls) {
+        val target = if (controls) 0 else 1
+        if (h.currentPage != target || h.currentPageOffsetFraction != 0f) h.animateScrollToPage(target)
+    }
+    // A swipe settled on the other page: tell the activity (BACK and the side button act on the screen it holds).
+    LaunchedEffect(h) {
+        snapshotFlow { h.settledPage }.collect { p ->
+            if ((p == 0) != wantControls) a.go(if (p == 0) Screen.Controls else Screen.Live)
+        }
+    }
+    Box(Modifier.fillMaxSize().testTag("screen_workout")) {
         ZoneRings(v)
-        if (v.phase != Phase.PAUSED && !v.autoPending) GpsIcon(v.gps, Modifier.align(Alignment.TopCenter).offset(y = 24.dp))
-        AnimatedContent(targetState = p, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "page") { pg ->
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                // An undecided auto workout: the banner takes the top, the stat moves down a little.
-                modifier = Modifier.offset(y = if (v.autoPending) 25.dp else 0.dp).testTag("page_${pg.name.lowercase()}"),
-            ) {
-                when (pg) {
-                    LivePage.TIME -> {
-                        // GPS activities: "finding GPS…" under the clock until the first fix (design round 2, GPS mock)
-                        BigStat(Fmt.duration(v.activeMs), if (searching) "finding GPS…" else "time")
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.Center) {
-                            SmallStat(CircaSymbols.Filled.Favorite, RED, v.hr?.toString() ?: "--", "bpm")
-                            if (v.type.gps) SmallStat(CircaSymbols.Filled.Distance, DIM, Fmt.km(v.distanceM), "km")
-                            else SmallStat(CircaSymbols.Filled.LocalFireDepartment, RED, v.kcal.toInt().toString(), "kcal")
-                        }
-                    }
-                    LivePage.HR -> {
-                        BigStat(v.hr?.toString() ?: "--", if (v.zone > 0) "bpm · zone ${v.zone}" else "bpm", 44.sp)
-                        Spacer(Modifier.height(6.dp))
-                        // The current zone always, plus the zone with the most time besides it.
-                        val busiest = (1..5).filter { it != v.zone && v.zoneMs.getOrElse(it) { 0L } >= 1000 }
-                            .maxByOrNull { v.zoneMs[it] }
-                        val top = (listOfNotNull(v.zone.takeIf { it > 0 && v.zoneMs.getOrElse(it) { 0L } >= 1000 }) +
-                            listOfNotNull(busiest)).sorted()
-                        Text(
-                            if (top.isEmpty()) "No zone time yet" else top.joinToString("  ·  ") { "Z$it ${Fmt.zoneTime(v.zoneMs[it])}" },
-                            fontSize = 12.sp, color = DIM, maxLines = 1, softWrap = false,
-                        )
-                    }
-                    LivePage.DISTANCE -> {
-                        BigStat(Fmt.km(v.distanceM), if (searching) "km · finding GPS…" else "km")
-                        Spacer(Modifier.height(6.dp))
-                        if (v.type.speedNotPace) SmallStat(CircaSymbols.Filled.Speed, DIM, Fmt.speed(v.speedKmh), "km/h")
-                        else SmallStat(CircaSymbols.Filled.AvgPace, DIM, Fmt.pace(v.paceSecPerKm), "/km")
-                    }
-                    LivePage.CALORIES -> {
-                        BigStat(v.kcal.toInt().toString(), "kcal")
-                        Spacer(Modifier.height(6.dp))
-                        Row {
-                            SmallStat(null, DIM, Fmt.duration(v.activeMs), "time")
-                            if (v.steps > 0) SmallStat(CircaSymbols.Filled.Steps, DIM, v.steps.toString(), "steps")
-                        }
-                    }
+        HorizontalPager(state = h, modifier = Modifier.fillMaxSize(), rotaryScrollableBehavior = null) { p ->
+            if (p == 0) ControlsScreen(v, a::toggle, a::useGps) { a.go(Screen.ConfirmEnd) }
+            else LiveScreen(v, a::keepAuto, a::discardAuto)
+        }
+        HorizontalPageIndicator(h, Modifier.align(Alignment.BottomCenter).testTag("h_indicator"))
+    }
+}
+
+/** The live metrics: one big stat per page of a vertical pager (crown or vertical swipe), indicator on the right edge. */
+@Composable
+internal fun LiveScreen(v: LiveView, onKeepAuto: () -> Unit = {}, onDiscardAuto: () -> Unit = {}) {
+    val pages = pagesFor(v.type)
+    val searching = v.gps == GpsState.SEARCHING
+    // A new workout starts on the first page (the index used to carry over: Bike on distance -> Strength opened
+    // on calories, emulator 2026-10-04).
+    key(v.startMs) {
+        val vs = rememberPagerState { pages.size }
+        Box(Modifier.fillMaxSize().testTag("screen_live")) {
+            VerticalPager(state = vs, modifier = Modifier.fillMaxSize()) { i ->
+                val pg = pages[i]
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        // An undecided auto workout: the banner takes the top, the stat moves down a little.
+                        modifier = Modifier.offset(y = if (v.autoPending) 22.dp else 0.dp).testTag("page_${pg.name.lowercase()}"),
+                    ) { LivePageContent(v, pg, searching) }
                 }
             }
+            if (v.phase == Phase.PAUSED && !v.autoPending) {
+                Text("PAUSED", color = AMBER, fontSize = 12.sp, letterSpacing = 1.5.sp, maxLines = 1,
+                    modifier = Modifier.align(Alignment.TopCenter).offset(y = TOP_LABEL_Y).testTag("paused_label"))
+            } else if (!v.autoPending) GpsIcon(v.gps, Modifier.align(Alignment.TopCenter).offset(y = TOP_LABEL_Y))
+            if (v.autoPending) AutoBanner(v, onKeepAuto, onDiscardAuto, Modifier.align(Alignment.TopCenter).offset(y = TOP_LABEL_Y))
+            else VerticalPageIndicator(vs, Modifier.align(Alignment.CenterEnd).testTag("v_indicator"))
         }
-        if (v.phase == Phase.PAUSED && !v.autoPending) {
-            Text("PAUSED", color = AMBER, fontSize = 12.sp, letterSpacing = 1.5.sp, maxLines = 1,
-                modifier = Modifier.align(Alignment.TopCenter).offset(y = 26.dp).testTag("paused_label"))
+    }
+}
+
+/** Below the inner zone ring at the top of the circle (GPS icon, PAUSED, the auto banner). */
+private val TOP_LABEL_Y = 33.dp
+
+@Composable
+private fun LivePageContent(v: LiveView, pg: LivePage, searching: Boolean) {
+    when (pg) {
+        LivePage.TIME -> {
+            // GPS activities: "finding GPS…" under the clock until the first fix (design round 2, GPS mock)
+            BigStat(Fmt.duration(v.activeMs), if (searching) "finding GPS…" else null, 44.sp)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.Center) {
+                SmallStat(CircaSymbols.Filled.Favorite, RED, v.hr?.toString() ?: "--", "bpm", 68.dp)
+                if (v.type.hasDistance) SmallStat(CircaSymbols.Filled.Distance, DIM, Fmt.km(v.distanceM), "km", 68.dp)
+                else SmallStat(CircaSymbols.Filled.LocalFireDepartment, RED, v.kcal.toInt().toString(), "kcal", 68.dp)
+            }
         }
-        if (!v.autoPending) PageDots(pages.size, pages.indexOf(p), Modifier.align(Alignment.BottomCenter).offset(y = (-28).dp))
-        if (v.autoPending) AutoBanner(v, onKeepAuto, onDiscardAuto, Modifier.align(Alignment.TopCenter).offset(y = 27.dp))
+        LivePage.HR -> {
+            BigStat(v.hr?.toString() ?: "--", if (v.zone > 0) "bpm · zone ${v.zone}" else "bpm", 44.sp)
+            Spacer(Modifier.height(6.dp))
+            // The current zone always, plus the zone with the most time besides it.
+            val busiest = (1..5).filter { it != v.zone && v.zoneMs.getOrElse(it) { 0L } >= 1000 }
+                .maxByOrNull { v.zoneMs[it] }
+            val top = (listOfNotNull(v.zone.takeIf { it > 0 && v.zoneMs.getOrElse(it) { 0L } >= 1000 }) +
+                listOfNotNull(busiest)).sorted()
+            Text(
+                if (top.isEmpty()) "No zone time yet" else top.joinToString("  ·  ") { "Z$it ${Fmt.zoneTime(v.zoneMs[it])}" },
+                fontSize = 12.sp, color = DIM, maxLines = 1, softWrap = false,
+            )
+        }
+        LivePage.DISTANCE -> {
+            BigStat(Fmt.km(v.distanceM), if (searching) "km · finding GPS…" else "km")
+            Spacer(Modifier.height(6.dp))
+            if (v.type.speedNotPace) SmallStat(CircaSymbols.Filled.Speed, DIM, Fmt.speed(v.speedKmh), "km/h")
+            else SmallStat(CircaSymbols.Filled.AvgPace, DIM, Fmt.pace(v.paceSecPerKm), "pace /km")
+        }
+        LivePage.CALORIES -> {
+            BigStat(v.kcal.toInt().toString(), "kcal")
+            Spacer(Modifier.height(6.dp))
+            Row {
+                // The burn rate (time is on the first page already); steps when the watch counts them.
+                val perHour = if (v.activeMs >= 60_000) (v.kcal * 3_600_000.0 / v.activeMs).toInt().toString() else "--"
+                SmallStat(CircaSymbols.Filled.LocalFireDepartment, RED, perHour, "kcal/h")
+                if (v.steps > 0) SmallStat(CircaSymbols.Filled.Steps, DIM, v.steps.toString(), "steps")
+            }
+        }
     }
 }
 
@@ -242,38 +291,27 @@ private fun BannerButton(label: String, icon: ImageVector, bg: Color, fg: Color,
     }
 }
 
-@Composable
-private fun PageDots(n: Int, current: Int, modifier: Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        repeat(n) { i ->
-            Box(Modifier.size(5.dp).clip(CircleShape).background(if (i == current) Color.White else Color(0xFF5F6368)))
-        }
-    }
-}
-
-/** Swipe right from the live screen: Pause/Resume and End; an auto workout recorded without GPS also offers "Use GPS". */
+/** The left page of a recording: Pause/Resume and End; an auto workout recorded without GPS also offers "Use GPS". */
 @Composable
 internal fun ControlsScreen(v: LiveView, onToggle: () -> Unit, onUseGps: () -> Unit = {}, onEnd: () -> Unit) {
     Box(Modifier.fillMaxSize().testTag("screen_controls"), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (v.phase == Phase.PAUSED) {
-                Icon(CircaSymbols.Filled.PauseCircle, null, tint = AMBER, modifier = Modifier.size(28.dp))
-                Text("PAUSED", color = AMBER, fontSize = 13.sp, letterSpacing = 1.sp, maxLines = 1)
-            } else {
-                Text(Fmt.duration(v.activeMs), fontSize = 22.sp, fontWeight = FontWeight.Light, maxLines = 1, color = Color.White)
-                Text(v.type.label, fontSize = 11.sp, color = DIM, maxLines = 1, softWrap = false)
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (v.phase == Phase.PAUSED) DiscButton(CircaSymbols.Filled.PlayArrow, "Resume", TONAL, Color.White, "btn_resume", onClick = onToggle)
-                else DiscButton(CircaSymbols.Filled.Pause, "Pause", TONAL, Color.White, "btn_pause", onClick = onToggle)
-                DiscButton(CircaSymbols.Filled.Stop, "End", RED, ON_RED, "btn_end", onClick = onEnd)
+            // The elapsed time always shows; paused says so in amber where the activity name goes.
+            Text(Fmt.duration(v.activeMs), fontSize = 26.sp, fontWeight = FontWeight.Light, maxLines = 1, color = Color.White)
+            if (v.phase == Phase.PAUSED) Text("PAUSED", color = AMBER, fontSize = 11.sp, letterSpacing = 1.5.sp, maxLines = 1,
+                modifier = Modifier.testTag("controls_paused"))
+            else Text(v.type.label, fontSize = 11.sp, color = DIM, maxLines = 1, softWrap = false)
+            Spacer(Modifier.height(8.dp))
+            // 54 dp discs: inside the inner zone ring, which this page shares with the metrics.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (v.phase == Phase.PAUSED) DiscButton(CircaSymbols.Filled.PlayArrow, "Resume", TONAL, Color.White, "btn_resume", size = 54.dp, onClick = onToggle)
+                else DiscButton(CircaSymbols.Filled.Pause, "Pause", TONAL, Color.White, "btn_pause", size = 54.dp, onClick = onToggle)
+                DiscButton(CircaSymbols.Filled.Stop, "End", RED, ON_RED, "btn_end", size = 54.dp, onClick = onEnd)
             }
             if (v.auto && v.canUseGps) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 BannerButton("Use GPS", CircaSymbols.Filled.SatelliteAlt, TONAL, Color.White, "btn_use_gps", onUseGps)
             }
-            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -326,22 +364,25 @@ internal fun CountdownScreen(type: ActivityType, onGo: () -> Unit, onCancel: () 
         }
         onGo()
     }
-    Box(Modifier.fillMaxSize().testTag("screen_countdown"), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = 6.dp.toPx(); val inset = 5.dp.toPx() + w / 2
-            val s = Size(size.width - 2 * inset, size.height - 2 * inset)
-            drawArc(TRACK, 0f, 360f, false, Offset(inset, inset), s, style = Stroke(w))
-            drawArc(ACCENT, -90f, 360f * frac, false, Offset(inset, inset), s, style = Stroke(w, cap = StrokeCap.Round))
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconDisc(type.icon(), type.color(), 22.dp)
-                Spacer(Modifier.width(6.dp))
-                Text(type.label, fontSize = 14.sp, maxLines = 1, softWrap = false, color = Color.White)
+    // Its own scaffold with no clock: the list's TimeText stayed on top of the ring's start (emulator 2026-12-14).
+    ScreenScaffold(timeText = {}) { _ ->
+        Box(Modifier.fillMaxSize().testTag("screen_countdown"), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = 6.dp.toPx(); val inset = 5.dp.toPx() + w / 2
+                val s = Size(size.width - 2 * inset, size.height - 2 * inset)
+                drawArc(TRACK, 0f, 360f, false, Offset(inset, inset), s, style = Stroke(w))
+                drawArc(ACCENT, -90f, 360f * frac, false, Offset(inset, inset), s, style = Stroke(w, cap = StrokeCap.Round))
             }
-            Text(left.coerceAtLeast(1).toString(), fontSize = 56.sp, fontWeight = FontWeight.Light, color = Color.White,
-                maxLines = 1, modifier = Modifier.testTag("countdown_value"))
-            DiscButton(CircaSymbols.Filled.Close, "Cancel", TONAL, Color.White, "btn_cancel", size = 56.dp, onClick = onCancel)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconDisc(type.icon(), type.color(), 22.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(type.label, fontSize = 14.sp, maxLines = 1, softWrap = false, color = Color.White)
+                }
+                Text(left.coerceAtLeast(1).toString(), fontSize = 56.sp, fontWeight = FontWeight.Light, color = Color.White,
+                    maxLines = 1, modifier = Modifier.testTag("countdown_value"))
+                DiscButton(CircaSymbols.Filled.Close, "Cancel", TONAL, Color.White, "btn_cancel", size = 56.dp, onClick = onCancel)
+            }
         }
     }
 }

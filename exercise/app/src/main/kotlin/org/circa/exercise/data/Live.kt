@@ -52,6 +52,17 @@ object Live {
     /** The app's activity is started (visible): the service delivers live, not in batches. */
     @Volatile var uiVisible = false
 
+    /**
+     * The launcher's always-on face shows the workout ([StateProvider] `set_ambient`): with the screen off the service
+     * delivers every [org.circa.exercise.model.Batching.GLANCE_LATENCY_MS] instead of 30 s and tells the launcher
+     * after each catch-up. Cleared when the screen turns on (the launcher sets it again on the next doze), so a
+     * launcher that died while dozing cannot leave it on.
+     */
+    @Volatile var ambientGlance = false
+
+    /** `elapsedRealtime` when [view] was last published (the AOD's age of the heart rate). */
+    @Volatile var viewElapsed = 0L
+
     /** Emulator-only fake heart rate (DebugReceiver); null = off. */
     @Volatile var fakeHr: Int? = null
 

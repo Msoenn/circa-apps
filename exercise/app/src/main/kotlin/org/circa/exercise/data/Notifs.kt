@@ -80,7 +80,7 @@ object Notifs {
         val n = Notification.Builder(ctx, CH_WORKOUT)
             .setSmallIcon(R.drawable.ic_stat_exercise)
             .setContentTitle(NotifText.savedTitle(s.type))
-            .setContentText(NotifText.savedText(s.activeMs, s.distanceM, s.type.gps))
+            .setContentText(NotifText.savedText(s.activeMs, s.distanceM, s.type.hasDistance))
             .setCategory(Notification.CATEGORY_WORKOUT)
             .setAutoCancel(true)
             .setContentIntent(openApp(ctx))

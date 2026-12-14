@@ -79,6 +79,8 @@ class ExerciseService : Service(), SensorEventListener2, LocationListener {
     private var gpsBatched = false
     private var foreground = false
     private var looking = false
+    /** Live / glance (the launcher's AOD shows the workout) / batched; see [Batching.delivery]. */
+    private var delivery = Batching.Delivery.BATCHED
     /** The workout (start time) whose sensor facts were logged. */
     private var loggedFor = 0L
 
@@ -95,7 +97,11 @@ class ExerciseService : Service(), SensorEventListener2, LocationListener {
     private val flushTimeout = Runnable { finishBeat() }
 
     private val screen = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { if (workout != null) applyMode() }
+        override fun onReceive(context: Context, intent: Intent) {
+            // The screen is on: whatever the AOD asked for is over (it asks again on the next doze).
+            if (intent.action == Intent.ACTION_SCREEN_ON) Live.ambientGlance = false
+            if (workout != null) applyMode()
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -305,6 +311,8 @@ class ExerciseService : Service(), SensorEventListener2, LocationListener {
         }
         if (now - lastFlush >= FLUSH_MS) flush(force = false)
         publish()
+        // The launcher's always-on face redraws on this (at most once per batch, every ~10 s).
+        if (delivery == Batching.Delivery.GLANCE) StateProvider.notifyAmbient(this)
     }
 
     /**
@@ -325,8 +333,11 @@ class ExerciseService : Service(), SensorEventListener2, LocationListener {
     private fun applyMode() {
         val w = workout ?: return
         val was = looking
-        looking = Live.uiVisible && getSystemService(PowerManager::class.java).isInteractive
-        if (looking != was) Log.i(TAG, "delivery: ${if (looking) "live" else "batched"}")
+        val interactive = getSystemService(PowerManager::class.java).isInteractive
+        looking = Live.uiVisible && interactive
+        val wasDelivery = delivery
+        delivery = Batching.delivery(looking, Live.ambientGlance && !interactive)
+        if (delivery != wasDelivery) Log.i(TAG, "delivery: ${delivery.name.lowercase()}")
         startSensors(w)
         main.removeCallbacks(ticker)
         if (looking) {
@@ -336,6 +347,12 @@ class ExerciseService : Service(), SensorEventListener2, LocationListener {
         } else if (was) {
             catchUp()
             flush(force = false)
+        }
+        if (delivery != wasDelivery && !looking) {
+            // Batched <-> glance: the heartbeat interval changed; entering glance also drains the sensors now so the
+            // AOD's first frame has the current heart rate.
+            scheduleHeartbeat()
+            if (delivery == Batching.Delivery.GLANCE) onHeartbeat()
         }
     }
 
@@ -442,6 +459,7 @@ class ExerciseService : Service(), SensorEventListener2, LocationListener {
             now - (w.firstFixAt ?: 0) < 3000 -> GpsState.FIXED_NEW
             else -> GpsState.FIXED
         }
+        Live.viewElapsed = SystemClock.elapsedRealtime()
         Live.view.value = LiveView(
             type = w.type, phase = w.phase, activeMs = w.activeMs(now), hr = hr,
             zone = org.circa.exercise.model.Zones.zoneOf(hr, w.maxHr), maxHr = w.maxHr,
@@ -484,13 +502,17 @@ class ExerciseService : Service(), SensorEventListener2, LocationListener {
         val sm = getSystemService(SensorManager::class.java)
         val hr = sm.getDefaultSensor(Sensor.TYPE_HEART_RATE, true) ?: sm.getDefaultSensor(Sensor.TYPE_HEART_RATE)
         val steps = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER, true) ?: sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
-        heartbeatMs = Batching.heartbeatMs(hr?.fifoMaxEventCount, hr?.isWakeUpSensor == true)
+        heartbeatMs = Batching.heartbeatMs(hr?.fifoMaxEventCount, hr?.isWakeUpSensor == true, delivery)
+        if (delivery == Batching.Delivery.GLANCE && hr != null && !hr.isWakeUpSensor) {
+            // Real-watch check: without a wake-up HR sensor the 10 s AOD updates ride an allow-while-idle alarm.
+            Log.i(TAG, "glance: hr sensor is not wake-up; heartbeat ${heartbeatMs}ms alarm fallback (rate-limited in deep doze)")
+        }
         if (loggedFor != w.startMs) {
             loggedFor = w.startMs
             fun facts(s: Sensor?) = s?.let { "${it.name} wakeUp=${it.isWakeUpSensor} fifoMax=${it.fifoMaxEventCount} fifoReserved=${it.fifoReservedEventCount}" } ?: "none"
             Log.i(TAG, "sensors: hr=[${facts(hr)}] steps=[${facts(steps)}] gps=${w.gps} heartbeat=${heartbeatMs}ms")
         }
-        val latencyUs = if (looking) 0 else (Batching.LATENCY_MS * 1000).toInt()
+        val latencyUs = (Batching.sensorLatencyMs(delivery) * 1000).toInt()
         if (sensorLatencyUs != latencyUs) {
             if (sensorLatencyUs != null) sm.unregisterListener(this)
             sensorCount = 0
@@ -605,6 +627,12 @@ class ExerciseService : Service(), SensorEventListener2, LocationListener {
         private var instance: ExerciseService? = null
 
         /** The heartbeat alarm fired. Without a running service (the process was restarted) there is nothing to do. */
+        /** [StateProvider] `set_ambient`: the launcher's always-on face started or stopped showing the workout. */
+        fun ambientChanged() {
+            val s = instance ?: return
+            s.main.post { if (s.workout != null) s.applyMode() }
+        }
+
         fun heartbeat() {
             instance?.onHeartbeat() ?: Log.i(TAG, "heartbeat without a running recording")
         }

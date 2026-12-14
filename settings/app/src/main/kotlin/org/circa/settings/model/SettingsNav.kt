@@ -267,4 +267,9 @@ object SharedKeys {
     const val LOCK_WHEN_TAKEN_OFF = "circa_lock_when_taken_off"
 
     fun parseLockWhenTakenOff(raw: String?): Boolean = raw?.trim() != "0"
+
+    /** "1"/"0"; missing = on. The launcher's on-wrist trust agent ("On-wrist unlock") reads it. */
+    const val WRIST_TRUST = "circa_wrist_trust"
+
+    fun parseWristTrust(raw: String?): Boolean = raw?.trim() != "0"
 }
