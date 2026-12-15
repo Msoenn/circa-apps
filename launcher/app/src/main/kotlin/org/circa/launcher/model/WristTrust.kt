@@ -81,7 +81,7 @@ class WristTrust {
         /** `Settings.Global`: hours a session may last after the PIN; 0 = platform limits only. */
         const val MAX_HOURS_KEY = "circa_wrist_trust_max_hours"
 
-        const val DEFAULT_MAX_HOURS = 12
+        const val DEFAULT_MAX_HOURS = 0
 
         private const val HOUR_MS = 3_600_000L
 

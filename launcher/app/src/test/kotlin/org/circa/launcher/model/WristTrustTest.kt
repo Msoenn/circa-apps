@@ -69,9 +69,9 @@ class WristTrustTest {
         assertEquals(true, WristTrust.parseEnabled(null))
         assertEquals(true, WristTrust.parseEnabled("1"))
         assertEquals(false, WristTrust.parseEnabled(" 0 "))
-        assertEquals(12, WristTrust.parseMaxHours(null))
-        assertEquals(12, WristTrust.parseMaxHours("x"))
-        assertEquals(12, WristTrust.parseMaxHours("-3"))
+        assertEquals(0, WristTrust.parseMaxHours(null))
+        assertEquals(0, WristTrust.parseMaxHours("x"))
+        assertEquals(0, WristTrust.parseMaxHours("-3"))
         assertEquals(0, WristTrust.parseMaxHours("0"))
         assertEquals(24, WristTrust.parseMaxHours("24"))
     }
